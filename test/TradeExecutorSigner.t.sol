@@ -54,7 +54,7 @@ contract TradeExecutorSignerTest is Test {
 
     function _onboard(address user) internal {
         vm.startPrank(user);
-        uint256 tokenId = nft.mint(address(0));
+        uint256 tokenId = nft.mint();
         executor.setLimits(tokenId, 10_000e18, false, false);
         executor.setMarketAllowed(tokenId, key, true);
         vm.stopPrank();

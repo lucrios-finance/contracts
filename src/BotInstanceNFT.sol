@@ -25,17 +25,13 @@ interface ITransferGuard {
 /// rounds) and receives the credit top-ups. It keeps no credit balance: it only
 /// forwards the payment and emits the event the backend accounts for.
 ///
-/// All revenue accrues here until withdrawn by whoever is entitled to it
-/// (treasury or partner), so no payment depends on a third party accepting a
-/// transfer.
+/// All revenue accrues here until the treasury withdraws it, so no payment
+/// depends on a third party accepting a transfer.
 contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     /// `address(0)` stands for ETH in the payment maps and events.
     address public constant ETH = address(0);
-    uint256 public constant BPS = 10_000;
-    /// Cap of a partner's share of a mint or top-up.
-    uint256 public constant MAX_PARTNER_SHARE_BPS = 5_000;
 
     struct PaymentToken {
         bool accepted;
@@ -73,18 +69,12 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
     uint256 public maxSupply;
     mapping(address token => PaymentToken) public paymentTokens;
 
-    /// Receives the protocol's share.
+    /// Receives the revenue.
     address public treasury;
     /// Wallet that executes the trades. It receives ETH from mints and top-ups
     /// until its balance reaches `gasFloatTarget`.
     address public operator;
     uint256 public gasFloatTarget;
-
-    /// Share of each partner, set by us. An address outside the maps receives
-    /// nothing, which stops a user from passing their own wallet as a partner
-    /// and keeping part of the revenue.
-    mapping(address partner => uint256) public partnerMintShareBps;
-    mapping(address partner => uint256) public partnerTopUpShareBps;
 
     /// Revenue accrued and not yet withdrawn, by beneficiary and token.
     mapping(address account => mapping(address token => uint256)) public claimable;
@@ -98,19 +88,14 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
     /// in the backend.
     address public minter;
 
-    event Minted(
-        uint256 indexed tokenId, address indexed owner, address indexed feeRecipient, address token, uint256 price
-    );
-    event ToppedUp(
-        uint256 indexed tokenId, address indexed payer, address indexed feeRecipient, address token, uint256 amount
-    );
+    event Minted(uint256 indexed tokenId, address indexed owner, address token, uint256 price);
+    event ToppedUp(uint256 indexed tokenId, address indexed payer, address token, uint256 amount);
     event Withdrawn(address indexed account, address indexed token, uint256 amount);
     event GasFloatRefilled(address indexed operator, uint256 amount);
     event PaymentTokenSet(address indexed token, bool accepted, uint256 mintPrice);
     event MaxSupplySet(uint256 maxSupply);
     event TreasurySet(address treasury);
     event OperatorSet(address operator, uint256 gasFloatTarget);
-    event PartnerSharesSet(address indexed partner, uint256 mintShareBps, uint256 topUpShareBps);
     event TransferGuardSet(address guard);
     event MinterSet(address minter);
     event UsdPricingSet(
@@ -124,7 +109,6 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
     error ZeroAddress();
     error UnknownInstance(uint256 tokenId);
     error MaxSupplyCannotDecrease(uint256 current, uint256 requested);
-    error ShareTooHigh(uint256 bps);
     error NothingToWithdraw();
     error EthTransferFailed();
     error InstanceLocked(uint256 tokenId);
@@ -151,17 +135,13 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
     /// Mints an instance paying in ETH. Anything above the price goes back to
     /// the payer: if the price drops between building and including the
     /// transaction, the user does not lose the difference.
-    ///
-    /// `feeRecipient` is optional (`address(0)` = no partner). It goes in the
-    /// event so the backend knows which partner brought the instance, and it
-    /// receives the mint share configured for it.
-    function mint(address feeRecipient) external payable nonReentrant returns (uint256 tokenId) {
+    function mint() external payable nonReentrant returns (uint256 tokenId) {
         if (!paymentTokens[ETH].accepted) revert TokenNotAccepted(ETH);
         uint256 price = ethMintPrice();
         if (msg.value < price) revert WrongPayment(price, msg.value);
 
-        tokenId = _mintInstance(msg.sender, feeRecipient, ETH, price);
-        _distribute(ETH, price, feeRecipient, partnerMintShareBps[feeRecipient]);
+        tokenId = _mintInstance(msg.sender, ETH, price);
+        _collect(ETH, price);
 
         uint256 excess = msg.value - price;
         if (excess > 0) _sendEth(msg.sender, excess);
@@ -181,27 +161,24 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
 
     /// Mints paying in an accepted token. Requires an `approve` of the price to
     /// this contract.
-    function mintWithToken(address token, address feeRecipient) external nonReentrant returns (uint256 tokenId) {
+    function mintWithToken(address token) external nonReentrant returns (uint256 tokenId) {
         if (token == ETH) revert TokenNotAccepted(ETH);
         PaymentToken memory payment = paymentTokens[token];
         if (!payment.accepted) revert TokenNotAccepted(token);
 
-        tokenId = _mintInstance(msg.sender, feeRecipient, token, payment.mintPrice);
+        tokenId = _mintInstance(msg.sender, token, payment.mintPrice);
         uint256 received = _pull(token, payment.mintPrice);
-        _distribute(token, received, feeRecipient, partnerMintShareBps[feeRecipient]);
+        _collect(token, received);
     }
 
-    function _mintInstance(address to, address feeRecipient, address token, uint256 price)
-        private
-        returns (uint256 tokenId)
-    {
+    function _mintInstance(address to, address token, uint256 price) private returns (uint256 tokenId) {
         if (totalMinted >= maxSupply) revert SoldOut();
         // Skips the ids the minter already used.
         do {
             tokenId = ++totalMinted;
         } while (_ownerOf(tokenId) != address(0));
         _mint(to, tokenId);
-        emit Minted(tokenId, to, feeRecipient, token, price);
+        emit Minted(tokenId, to, token, price);
     }
 
     /// Mints instance `tokenId` to `to` for free. It does not count towards the
@@ -211,48 +188,40 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         if (tokenId == 0) revert UnknownInstance(tokenId);
         if (_ownerOf(tokenId) != address(0)) revert TokenIdTaken(tokenId);
         _mint(to, tokenId);
-        emit Minted(tokenId, to, address(0), ETH, 0);
+        emit Minted(tokenId, to, ETH, 0);
     }
 
     // ===== credit top-ups =====
 
     /// Tops up the credits of an instance in ETH. Any wallet can top up any
     /// instance.
-    function topUp(uint256 tokenId, address feeRecipient) external payable nonReentrant {
+    function topUp(uint256 tokenId) external payable nonReentrant {
         if (msg.value == 0) revert ZeroAmount();
         if (_ownerOf(tokenId) == address(0)) revert UnknownInstance(tokenId);
 
-        emit ToppedUp(tokenId, msg.sender, feeRecipient, ETH, msg.value);
-        _distribute(ETH, msg.value, feeRecipient, partnerTopUpShareBps[feeRecipient]);
+        emit ToppedUp(tokenId, msg.sender, ETH, msg.value);
+        _collect(ETH, msg.value);
     }
 
     /// Tops up in an accepted token. The event records the amount actually
     /// received, which is what the backend credits.
-    function topUpWithToken(uint256 tokenId, address token, uint256 amount, address feeRecipient)
-        external
-        nonReentrant
-    {
+    function topUpWithToken(uint256 tokenId, address token, uint256 amount) external nonReentrant {
         if (token == ETH || !paymentTokens[token].accepted) revert TokenNotAccepted(token);
         if (amount == 0) revert ZeroAmount();
         if (_ownerOf(tokenId) == address(0)) revert UnknownInstance(tokenId);
 
         uint256 received = _pull(token, amount);
-        emit ToppedUp(tokenId, msg.sender, feeRecipient, token, received);
-        _distribute(token, received, feeRecipient, partnerTopUpShareBps[feeRecipient]);
+        emit ToppedUp(tokenId, msg.sender, token, received);
+        _collect(token, received);
     }
 
-    // ===== distribution and withdrawal =====
+    // ===== revenue and withdrawal =====
 
-    /// Splits a payment: the partner's share, the gas float refill (ETH only)
-    /// and the rest to the treasury. Everything becomes a withdrawable balance,
-    /// except the refill, which goes straight to the operator.
-    function _distribute(address token, uint256 amount, address feeRecipient, uint256 shareBps) private {
-        uint256 partnerPart = feeRecipient == address(0) ? 0 : (amount * shareBps) / BPS;
-        if (partnerPart > 0) claimable[feeRecipient][token] += partnerPart;
-
-        uint256 protocolPart = amount - partnerPart;
-        if (token == ETH) protocolPart -= _refillGasFloat(protocolPart);
-        if (protocolPart > 0) claimable[treasury][token] += protocolPart;
+    /// Books a payment: the gas float refill (ETH only) goes straight to the
+    /// operator, and the rest becomes the treasury's withdrawable balance.
+    function _collect(address token, uint256 amount) private {
+        if (token == ETH) amount -= _refillGasFloat(amount);
+        if (amount > 0) claimable[treasury][token] += amount;
     }
 
     /// Tops the operator's balance up to the target, using at most `available`.
@@ -350,15 +319,6 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         operator = newOperator;
         gasFloatTarget = newGasFloatTarget;
         emit OperatorSet(newOperator, newGasFloatTarget);
-    }
-
-    function setPartnerShares(address partner, uint256 mintShareBps, uint256 topUpShareBps) external onlyOwner {
-        if (partner == address(0)) revert ZeroAddress();
-        if (mintShareBps > MAX_PARTNER_SHARE_BPS) revert ShareTooHigh(mintShareBps);
-        if (topUpShareBps > MAX_PARTNER_SHARE_BPS) revert ShareTooHigh(topUpShareBps);
-        partnerMintShareBps[partner] = mintShareBps;
-        partnerTopUpShareBps[partner] = topUpShareBps;
-        emit PartnerSharesSet(partner, mintShareBps, topUpShareBps);
     }
 
     function setMinter(address newMinter) external onlyOwner {

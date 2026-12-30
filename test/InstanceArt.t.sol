@@ -16,10 +16,10 @@ contract InstanceArtTest is Test {
     string constant SVG_PREFIX = "data:image/svg+xml;base64,";
 
     function setUp() public {
-        nft = new BotInstanceNFT(makeAddr("multisig"), makeAddr("treasury"), 200, PRICE);
+        nft = new BotInstanceNFT(makeAddr("owner"), makeAddr("treasury"), 200, PRICE);
         vm.deal(alice, 1 ether);
         vm.prank(alice);
-        nft.mint{value: PRICE}(address(0));
+        nft.mint{value: PRICE}();
     }
 
     function test_tokenURIIsSelfContainedJson() public view {

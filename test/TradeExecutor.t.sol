@@ -66,7 +66,7 @@ contract TradeExecutorTest is Test {
     /// exist yet: the deposit goes to its predicted address.
     function _onboard(address user) internal {
         vm.startPrank(user);
-        uint256 tokenId = nft.mint(address(0));
+        uint256 tokenId = nft.mint();
         executor.setLimits(tokenId, 10_000e18, false, false);
         executor.setMarketAllowed(tokenId, address(pool), true);
         vm.stopPrank();
@@ -233,7 +233,7 @@ contract TradeExecutorTest is Test {
 
     function test_instanceDoesNotTradeUntilTheOwnerSetsALimit() public {
         vm.startPrank(multisig);
-        uint256 fresh = nft.mint(address(0));
+        uint256 fresh = nft.mint();
         executor.setMarketAllowed(fresh, address(pool), true);
         vm.stopPrank();
         usdg.mint(_vault(fresh), FUNDS);

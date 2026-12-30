@@ -11,7 +11,7 @@ its owner's wallet.
 
 | Contract | What it does |
 |---|---|
-| `BotInstanceNFT` | ERC-721 where each token is one bot instance. Paid mint in rounds (price and supply set by the contract owner), free mint of a chosen id by the minter (the backend, when an agent is created), credit top-ups, partner revenue share, and pull-based withdrawals. |
+| `BotInstanceNFT` | ERC-721 where each token is one bot instance. Paid mint in rounds (price and supply set by the contract owner), free mint of a chosen id by the minter (the backend, when an agent is created), credit top-ups, and pull-based withdrawals. |
 | `InstanceArt` | The token metadata, built on-chain: `tokenURI` returns the name, description and an SVG image as a `data:` URI. No server, IPFS or gateway is involved. |
 | `InstanceVault` | One vault per NFT, holding everything that belongs to that instance: the quote token, the assets it bought and its liquidity-range NFTs. The current owner of the NFT withdraws anything at any time. Transferring the NFT transfers the vault. |
 | `TradeExecutor` | Executes the trades of the instances, moving funds between their vaults and the venues. Charges the volume fee. Not upgradeable. |

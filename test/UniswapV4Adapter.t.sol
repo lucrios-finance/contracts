@@ -354,7 +354,7 @@ contract UniswapV4AdapterTest is Test {
         vm.stopPrank();
 
         vm.startPrank(alice);
-        aliceId = nft.mint(address(0));
+        aliceId = nft.mint();
         executor.setLimits(aliceId, 10_000e18, false, false);
         executor.setMarketAllowed(aliceId, executor.pairKey(address(nvda), address(usdg)), true);
         vm.stopPrank();
