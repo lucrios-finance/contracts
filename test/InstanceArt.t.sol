@@ -35,9 +35,10 @@ contract InstanceArtTest is Test {
         string memory svg = string(_decode(_strip(vm.parseJsonString(json, ".image"), SVG_PREFIX)));
 
         assertTrue(_startsWith(svg, '<svg xmlns="http://www.w3.org/2000/svg"'));
-        assertTrue(_contains(svg, ">#0001</text>"), "numero com quatro digitos");
+        assertTrue(_contains(svg, ">#0001</text>"), "four-digit number");
         assertTrue(_contains(svg, "</svg>"));
-        // O namespace é a única URL permitida: nada de imagem, fonte ou script de fora.
+        // The namespace is the only URL allowed: no external image, font or
+        // script.
         assertEq(_count(svg, "http"), 1);
         assertFalse(_contains(svg, "<image"));
         assertFalse(_contains(svg, "<script"));
@@ -61,16 +62,16 @@ contract InstanceArtTest is Test {
         nft.tokenURI(2);
     }
 
-    /// Todo id produz JSON válido: o número é o único dado variável.
+    /// Every id produces valid JSON: the number is the only variable data.
     function testFuzz_everyIdYieldsValidJson(uint256 tokenId) public pure {
         string memory json = string(_decode(_strip(InstanceArt.tokenURI(tokenId), JSON_PREFIX)));
         assertEq(vm.parseJsonUint(json, ".attributes[0].value"), tokenId);
     }
 
-    // ===== apoio =====
+    // ===== helpers =====
 
     function _strip(string memory value, string memory prefix) private pure returns (string memory) {
-        assertTrue(_startsWith(value, prefix), "prefixo do data URI");
+        assertTrue(_startsWith(value, prefix), "data URI prefix");
         bytes memory raw = bytes(value);
         uint256 skip = bytes(prefix).length;
         bytes memory rest = new bytes(raw.length - skip);
@@ -110,10 +111,11 @@ contract InstanceArtTest is Test {
         }
     }
 
-    /// Base64 padrão, com padding — o que o `Base64.encode` da OpenZeppelin produz.
+    /// Standard base64, with padding, which is what OpenZeppelin's
+    /// `Base64.encode` produces.
     function _decode(string memory encoded) private pure returns (bytes memory out) {
         bytes memory data = bytes(encoded);
-        require(data.length % 4 == 0, "base64: tamanho");
+        require(data.length % 4 == 0, "base64: length");
         if (data.length == 0) return out;
 
         uint256 padding = data[data.length - 1] == "=" ? (data[data.length - 2] == "=" ? 2 : 1) : 0;
@@ -136,6 +138,6 @@ contract InstanceArtTest is Test {
         if (c == 43) return 62;
         if (c == 47) return 63;
         if (c == 61) return 0;
-        revert("base64: caractere");
+        revert("base64: character");
     }
 }

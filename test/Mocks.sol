@@ -23,21 +23,21 @@ contract MockWETH is Token {
     }
 }
 
-/// Pool de mentira com a interface do Uniswap v3 que o executor usa: troca a
-/// um preço fixo configurável e informa um preço médio (TWAP) configurável à
-/// parte, para os testes poderem afastar um do outro. Também responde `fee`
-/// e `tickSpacing`, para servir às faixas.
+/// Fake pool with the Uniswap v3 interface the executor uses: it swaps at a
+/// configurable fixed price and reports a separately configurable average price
+/// (TWAP), so the tests can move one away from the other. It also answers `fee`
+/// and `tickSpacing`, to serve the ranges.
 contract MockPool {
     address public immutable token0;
     address public immutable token1;
     uint24 public fee = 3000;
     int24 public tickSpacing = 60;
 
-    /// Preço de execução: token1 recebido por token0, como fração.
+    /// Execution price: token1 received per token0, as a fraction.
     uint256 public priceNum = 1;
     uint256 public priceDen = 1;
     int24 public twapTick;
-    /// Máximo de entrada que o pool consegue absorver.
+    /// Maximum input the pool can absorb.
     uint256 public maxFill = type(uint256).max;
 
     constructor(address a, address b) {
@@ -57,7 +57,8 @@ contract MockPool {
         maxFill = value;
     }
 
-    /// Tick atual (o de `slot0`). Nos testes de swap só o médio importa.
+    /// Current tick (the one in `slot0`). In the swap tests only the average
+    /// matters.
     int24 public spotTick;
 
     function setSpotTick(int24 tick) external {
@@ -96,9 +97,10 @@ contract MockPool {
     }
 }
 
-/// Agregador de mentira: faz exatamente o que o calldata manda, inclusive as
-/// coisas que um agregador honesto não faria — entregar a saída a outro
-/// endereço, consumir só parte da entrada ou tentar puxar mais do que devia.
+/// Fake aggregator: it does exactly what the calldata says, including things an
+/// honest aggregator would not do, such as delivering the output to another
+/// address, consuming only part of the input or trying to pull more than it
+/// should.
 contract MockAggregator {
     function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOut, address receiver) external {
         IERC20(tokenIn).transferFrom(msg.sender, address(this), amountIn);
@@ -110,7 +112,7 @@ contract MockAggregator {
     }
 }
 
-/// Factory com os dois `getPool` (pela taxa e pelo tick spacing).
+/// Factory with both `getPool` versions (by fee and by tick spacing).
 contract MockFactory {
     mapping(bytes32 => address) private _pools;
 
@@ -130,10 +132,10 @@ contract MockFactory {
     }
 }
 
-/// Gerenciador de posições de mentira, com os dois sabores de `mint`. Um
-/// depósito usa no máximo `fillBps` do que foi oferecido (para testar a
-/// devolução do que sobra). Ao retirar, devolve o que estiver em `exitAmounts`
-/// — o teste define o resultado da faixa (cruzada ou não, com taxa ganha).
+/// Fake position manager, with both flavours of `mint`. A deposit uses at most
+/// `fillBps` of what was offered (to test the return of the leftover). On
+/// withdrawal, it returns whatever is in `exitAmounts`: the test sets the
+/// outcome of the range (crossed or not, with fees earned).
 contract MockPositionManager is ERC721 {
     struct Position {
         address token0;
@@ -224,7 +226,7 @@ contract MockPositionManager is ERC721 {
         _burn(tokenId);
     }
 
-    /// Como o do Uniswap: cada passo com o remetente original.
+    /// Like Uniswap's: each step with the original sender.
     function multicall(bytes[] calldata data) external payable returns (bytes[] memory results) {
         results = new bytes[](data.length);
         for (uint256 i = 0; i < data.length; i++) {

@@ -7,22 +7,24 @@ import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Recei
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Address} from "@openzeppelin/contracts/utils/Address.sol";
 
-/// O cofre de uma instância: guarda tudo o que é dela (o token de cotação, os
-/// ativos comprados e os NFTs de faixa de liquidez) separado de qualquer outra
-/// instância e do protocolo.
+/// The vault of an instance: it holds everything that belongs to it (the quote
+/// token, the assets bought and the liquidity range NFTs), separate from any
+/// other instance and from the protocol.
 ///
-/// Um cofre por NFT, criado pelo `TradeExecutor` num endereço determinístico
-/// (dá para depositar antes de ele existir). Quem manda nele são duas partes,
-/// cada uma com um poder só:
-///  - o executor move fundos, mas só pelas funções do executor, que limitam o
-///    que a operadora pode fazer e mandam o resultado de volta para cá;
-///  - o dono atual do NFT saca o que quiser, quando quiser, para a própria
-///    carteira. Nenhuma trava do executor alcança o saque.
+/// One vault per NFT, created by the `TradeExecutor` at a deterministic address
+/// (funds can be deposited before it exists). Two parties control it, each with
+/// a single power:
+///  - the executor moves funds, but only through its own functions, which limit
+///    what whoever trades can do and send the result back here;
+///  - the current NFT owner withdraws whatever they want, whenever they want,
+///    to their own wallet. No guard in the executor reaches the withdrawal.
 ///
-/// Transferir o NFT transfere o cofre: o novo dono passa a sacar.
+/// Transferring the NFT transfers the vault: the new owner is the one who
+/// withdraws.
 ///
-/// Não é atualizável e o executor dele não muda. Versão nova do executor =
-/// cofres novos, e o dono move os fundos sacando daqui.
+/// Not upgradeable, and its executor does not change. A new version of the
+/// executor means new vaults, and the owner moves the funds by withdrawing from
+/// here.
 contract InstanceVault is IERC721Receiver {
     using SafeERC20 for IERC20;
 
@@ -48,7 +50,8 @@ contract InstanceVault is IERC721Receiver {
         _;
     }
 
-    /// Chamado uma vez, pelo executor, na mesma transação que cria o clone.
+    /// Called once, by the executor, in the same transaction that creates the
+    /// clone.
     function initialize(IERC721 nft_, uint256 tokenId_) external {
         if (executor != address(0)) revert AlreadyInitialized();
         executor = msg.sender;
@@ -56,28 +59,28 @@ contract InstanceVault is IERC721Receiver {
         tokenId = tokenId_;
     }
 
-    // ===== dono do NFT =====
+    // ===== NFT owner =====
 
-    /// Saca `amount` de `token` para o dono. `type(uint256).max` = tudo.
+    /// Withdraws `amount` of `token` to the owner. `type(uint256).max` = all.
     function withdraw(address token, uint256 amount) external onlyInstanceOwner {
         if (amount == type(uint256).max) amount = IERC20(token).balanceOf(address(this));
         IERC20(token).safeTransfer(msg.sender, amount);
         emit Withdrawn(token, msg.sender, amount);
     }
 
-    /// Saca ETH. `type(uint256).max` = tudo.
+    /// Withdraws ETH. `type(uint256).max` = all.
     function withdrawNative(uint256 amount) external onlyInstanceOwner {
         if (amount == type(uint256).max) amount = address(this).balance;
         Address.sendValue(payable(msg.sender), amount);
         emit NativeWithdrawn(msg.sender, amount);
     }
 
-    /// Saca um NFT (uma faixa de liquidez, por exemplo). Depois disso o
-    /// executor não consegue mais fechar a faixa; quem cuida é o dono.
+    /// Withdraws an NFT (a liquidity range, for instance). After that the
+    /// executor can no longer close the range; the owner takes care of it.
     function withdrawNft(address collection, uint256 id) external onlyInstanceOwner {
-        // `transferFrom`, não `safeTransferFrom`: quem chama é o próprio
-        // destino, e um contrato sem `onERC721Received` não pode ficar sem
-        // conseguir sacar.
+        // `transferFrom`, not `safeTransferFrom`: the caller is the recipient,
+        // and a contract without `onERC721Received` must not be left unable to
+        // withdraw.
         IERC721(collection).transferFrom(address(this), msg.sender, id);
         emit NftWithdrawn(collection, id, msg.sender);
     }
@@ -88,14 +91,14 @@ contract InstanceVault is IERC721Receiver {
         IERC20(token).safeTransfer(to, amount);
     }
 
-    /// Uma chamada em nome do cofre. O executor só a usa com calldata montado
-    /// por ele mesmo: embrulhar ETH e fechar faixas de liquidez, que exigem o
-    /// dono do NFT da faixa como remetente.
+    /// A call on behalf of the vault. The executor only uses it with calldata
+    /// it built itself: wrapping ETH and closing liquidity ranges, which
+    /// require the owner of the range NFT as the sender.
     function execute(address target, uint256 value, bytes calldata data) external onlyExecutor returns (bytes memory) {
         return Address.functionCallWithValue(target, data, value);
     }
 
-    // ===== recebimento =====
+    // ===== receiving =====
 
     receive() external payable {}
 

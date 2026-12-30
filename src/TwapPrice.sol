@@ -5,16 +5,18 @@ import {IUniswapV3Pool} from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Po
 import {TickMath} from "@uniswap/v3-core/contracts/libraries/TickMath.sol";
 import {FullMath} from "@uniswap/v3-core/contracts/libraries/FullMath.sol";
 
-/// O preço médio de um pool v3 e a conta de quanto um valor vale nele.
+/// The average price of a v3 pool and the math of what an amount is worth at
+/// it.
 ///
-/// Biblioteca com funções públicas: é implantada à parte e o executor a chama
-/// por `delegatecall`. Fica fora do bytecode dele, que passaria do limite de
-/// 24 KB (EIP-170). Não guarda estado.
+/// A library with public functions: it is deployed separately and the executor
+/// calls it by `delegatecall`. It stays out of the executor's bytecode, which
+/// would exceed the 24 KB limit (EIP-170). It keeps no state.
 library TwapPrice {
-    /// Quanto de `tokenOut` vale `amountIn` de `tokenIn` ao preço médio da
-    /// janela, sem taxa nem impacto de preço. É a referência que impede uma
-    /// operadora comprometida de mover o preço num bloco, executar contra o
-    /// usuário e desfazer: o preço médio de uma janela não se move com um swap.
+    /// The value of `amountIn` of `tokenIn`, in `tokenOut`, at the window's
+    /// average price, without fee or price impact. This is the reference that
+    /// stops a compromised operator from moving the price within a block,
+    /// executing against the user and undoing it: the average price of a window
+    /// does not move with one swap.
     function quoteAtTwap(address pool, uint32 window, address tokenIn, address tokenOut, uint256 amountIn)
         public
         view
@@ -27,20 +29,21 @@ library TwapPrice {
         int56 delta = tickCumulatives[1] - tickCumulatives[0];
         int56 span = int56(uint56(window));
         int24 meanTick = int24(delta / span);
-        // Arredonda para baixo também nos ticks negativos.
+        // Rounds down for negative ticks too.
         if (delta < 0 && (delta % span != 0)) meanTick--;
         return quoteAtTick(meanTick, tokenIn, tokenOut, amountIn);
     }
 
-    /// Quanto de `tokenOut` vale `amountIn` de `tokenIn` no preço do tick.
+    /// The value of `amountIn` of `tokenIn`, in `tokenOut`, at the tick's
+    /// price.
     function quoteAtTick(int24 tick, address tokenIn, address tokenOut, uint256 amountIn)
         public
         pure
         returns (uint256)
     {
         uint160 sqrtRatioX96 = TickMath.getSqrtRatioAtTick(tick);
-        // sqrtRatio² é o preço de token0 em token1, em Q192. Acima de 2^128 o
-        // quadrado estoura 256 bits, então reduz a precisão para Q128.
+        // sqrtRatio² is the price of token0 in token1, in Q192. Above 2^128 the
+        // square overflows 256 bits, so the precision is reduced to Q128.
         if (sqrtRatioX96 <= type(uint128).max) {
             uint256 ratioX192 = uint256(sqrtRatioX96) * sqrtRatioX96;
             return tokenIn < tokenOut

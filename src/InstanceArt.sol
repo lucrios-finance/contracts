@@ -4,14 +4,14 @@ pragma solidity 0.8.28;
 import {Base64} from "@openzeppelin/contracts/utils/Base64.sol";
 import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 
-/// Metadados de uma instância, gerados aqui mesmo: nome, descrição e a imagem
-/// como SVG embutido, tudo num `data:` URI. Não existe arquivo em servidor,
-/// IPFS ou gateway — o que a carteira mostra não depende de ninguém manter
-/// nada no ar, e não pode ser trocado depois.
+/// Metadata of an instance, generated right here: name, description and the
+/// image as an embedded SVG, all in a `data:` URI. There is no file on a
+/// server, IPFS or gateway: what the wallet shows does not depend on anyone
+/// keeping anything online, and cannot be changed later.
 ///
-/// O desenho é o cartão do app (web/app: components/NftCard). Mudou um, muda o
-/// outro. A fonte é a monoespaçada de quem renderiza: um SVG usado como imagem
-/// não carrega fonte de fora.
+/// The drawing is the app's card (web/app: components/NftCard). If one changes,
+/// so must the other. The font is the renderer's monospace: an SVG used as an
+/// image does not load external fonts.
 library InstanceArt {
     using Strings for uint256;
 
@@ -56,7 +56,7 @@ library InstanceArt {
         );
     }
 
-    /// Pelo menos quatro dígitos: 42 → "0042". Acima de 9999 o número cresce.
+    /// At least four digits: 42 → "0042". Above 9999 the number grows.
     function _padded(uint256 tokenId) private pure returns (string memory) {
         string memory id = tokenId.toString();
         uint256 length = bytes(id).length;

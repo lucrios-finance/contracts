@@ -14,87 +14,88 @@ interface IPoolTokens {
     function token1() external view returns (address);
 }
 
-/// Consultado antes de cada transferência de NFT, se configurado. O executor
-/// atual não precisa: os fundos de uma instância ficam no cofre dela, que
-/// acompanha o NFT. Fica para um executor futuro que precise travar.
+/// Consulted before each NFT transfer, if configured. The current executor does
+/// not need it: the funds of an instance sit in its vault, which follows the
+/// NFT. It is there for a future executor that needs to lock.
 interface ITransferGuard {
     function isLocked(uint256 tokenId) external view returns (bool);
 }
 
-/// Cada NFT é uma instância do bot. Este contrato vende as instâncias (mint,
-/// em rodadas) e recebe as recargas de crédito. Não guarda saldo de crédito:
-/// só encaminha o pagamento e emite o evento que o backend contabiliza.
+/// Each NFT is one bot instance. This contract sells the instances (mint, in
+/// rounds) and receives the credit top-ups. It keeps no credit balance: it only
+/// forwards the payment and emits the event the backend accounts for.
 ///
-/// Toda receita fica acumulada aqui até ser sacada por quem tem direito
-/// (tesouraria ou parceiro) — nenhum pagamento depende de um terceiro aceitar
-/// uma transferência.
+/// All revenue accrues here until withdrawn by whoever is entitled to it
+/// (treasury or partner), so no payment depends on a third party accepting a
+/// transfer.
 contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
-    /// `address(0)` representa ETH nos mapas e eventos de pagamento.
+    /// `address(0)` stands for ETH in the payment maps and events.
     address public constant ETH = address(0);
     uint256 public constant BPS = 10_000;
-    /// Teto da fatia de um parceiro em mint ou recarga.
+    /// Cap of a partner's share of a mint or top-up.
     uint256 public constant MAX_PARTNER_SHARE_BPS = 5_000;
 
     struct PaymentToken {
         bool accepted;
-        /// Preço de um mint neste token.
+        /// Price of a mint in this token.
         uint256 mintPrice;
     }
 
-    /// Preço do mint em ETH fixado em dólar: o valor em wei sai do preço
-    /// médio (TWAP) de um pool v3 WETH/dólar a cada mint. `pool == 0` desliga,
-    /// e vale o preço fixo de `paymentTokens[ETH]`.
+    /// ETH mint price set in dollars: the amount in wei comes from the average
+    /// price (TWAP) of a v3 WETH/dollar pool at each mint. `pool == 0` turns it
+    /// off, and the fixed price in `paymentTokens[ETH]` applies.
     ///
-    /// O preço médio de uma janela não se move com um swap, mas um pool raso
-    /// pode ser empurrado por uma janela inteira. Por isso o resultado fica
-    /// preso entre `minWei` e `maxWei`: quem manipular o pool para mintar
-    /// barato paga no mínimo `minWei`.
+    /// The average price of a window does not move with one swap, but a shallow
+    /// pool can be pushed for a whole window. So the result is clamped between
+    /// `minWei` and `maxWei`: whoever manipulates the pool to mint cheaply pays
+    /// at least `minWei`.
     struct UsdPricing {
         address pool;
-        /// O token de dólar do pool (USDG) e o WETH, o outro lado.
+        /// The dollar token of the pool (USDG) and WETH, the other side.
         address usd;
         address weth;
-        /// Janela do preço médio, em segundos.
+        /// Window of the average price, in seconds.
         uint32 window;
-        /// Preço do mint em unidades do token de dólar (100 USDG = 100e6).
+        /// Mint price in units of the dollar token (100 USDG = 100e6).
         uint256 usdPrice;
         uint256 minWei;
         uint256 maxWei;
     }
 
-    /// Janela mínima do preço médio: abaixo disso ele fica perto do preço
-    /// do bloco, que um swap move.
+    /// Minimum window of the average price: below this it is close to the block
+    /// price, which one swap can move.
     uint32 public constant MIN_TWAP_WINDOW = 5 minutes;
 
     uint256 public totalMinted;
-    /// Teto de instâncias da rodada vigente. Só sobe.
+    /// Cap of instances in the current round. It only goes up.
     uint256 public maxSupply;
     mapping(address token => PaymentToken) public paymentTokens;
 
-    /// Quem recebe a parte do protocolo.
+    /// Receives the protocol's share.
     address public treasury;
-    /// Carteira que executa os trades. Recebe ETH de mint e recarga até o
-    /// saldo dela chegar em `gasFloatTarget`.
+    /// Wallet that executes the trades. It receives ETH from mints and top-ups
+    /// until its balance reaches `gasFloatTarget`.
     address public operator;
     uint256 public gasFloatTarget;
 
-    /// Fatia de cada parceiro, definida por nós. Endereço fora dos mapas não
-    /// recebe nada: é o que impede um usuário de passar a própria carteira
-    /// como parceiro e ficar com parte da receita.
+    /// Share of each partner, set by us. An address outside the maps receives
+    /// nothing, which stops a user from passing their own wallet as a partner
+    /// and keeping part of the revenue.
     mapping(address partner => uint256) public partnerMintShareBps;
     mapping(address partner => uint256) public partnerTopUpShareBps;
 
-    /// Receita acumulada e ainda não sacada, por beneficiário e por token.
+    /// Revenue accrued and not yet withdrawn, by beneficiary and token.
     mapping(address account => mapping(address token => uint256)) public claimable;
 
     ITransferGuard public transferGuard;
 
     UsdPricing public usdPricing;
 
-    /// Quem cunha instâncias de graça, com o id escolhido: o backend, ao
-    /// criar um agente, e o multisig. O id é o mesmo da instância no backend.
+    /// Mints instances for free, with a chosen id: the backend, when creating
+    /// an agent, and the contract owner. The id is the same as the instance's
+    /// in the backend.
     address public minter;
 
     event Minted(
@@ -147,13 +148,13 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
 
     // ===== mint =====
 
-    /// Minta uma instância pagando em ETH. O que passar do preço volta para
-    /// quem pagou: se o preço cair entre montar e incluir a transação, o
-    /// usuário não perde a diferença.
+    /// Mints an instance paying in ETH. Anything above the price goes back to
+    /// the payer: if the price drops between building and including the
+    /// transaction, the user does not lose the difference.
     ///
-    /// `feeRecipient` é opcional (`address(0)` = sem parceiro). Vai no evento
-    /// para o backend saber por qual parceiro a instância entrou, e recebe a
-    /// fatia de mint que estiver configurada para ele.
+    /// `feeRecipient` is optional (`address(0)` = no partner). It goes in the
+    /// event so the backend knows which partner brought the instance, and it
+    /// receives the mint share configured for it.
     function mint(address feeRecipient) external payable nonReentrant returns (uint256 tokenId) {
         if (!paymentTokens[ETH].accepted) revert TokenNotAccepted(ETH);
         uint256 price = ethMintPrice();
@@ -166,9 +167,9 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         if (excess > 0) _sendEth(msg.sender, excess);
     }
 
-    /// Preço do mint em ETH agora, em wei. Com o preço em dólar ligado, muda
-    /// com o ETH: quem monta a transação manda um pouco a mais e recebe o
-    /// troco.
+    /// ETH mint price now, in wei. With dollar pricing on, it moves with ETH:
+    /// whoever builds the transaction sends a bit more and gets the change
+    /// back.
     function ethMintPrice() public view returns (uint256 price) {
         UsdPricing memory pricing = usdPricing;
         if (pricing.pool == address(0)) return paymentTokens[ETH].mintPrice;
@@ -178,8 +179,8 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         else if (price > pricing.maxWei) price = pricing.maxWei;
     }
 
-    /// Minta pagando num token aceito. Exige `approve` do preço para este
-    /// contrato.
+    /// Mints paying in an accepted token. Requires an `approve` of the price to
+    /// this contract.
     function mintWithToken(address token, address feeRecipient) external nonReentrant returns (uint256 tokenId) {
         if (token == ETH) revert TokenNotAccepted(ETH);
         PaymentToken memory payment = paymentTokens[token];
@@ -195,7 +196,7 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         returns (uint256 tokenId)
     {
         if (totalMinted >= maxSupply) revert SoldOut();
-        // Pula os ids que o minter já usou.
+        // Skips the ids the minter already used.
         do {
             tokenId = ++totalMinted;
         } while (_ownerOf(tokenId) != address(0));
@@ -203,8 +204,8 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         emit Minted(tokenId, to, feeRecipient, token, price);
     }
 
-    /// Cunha de graça a instância `tokenId` para `to`. Não conta na rodada de
-    /// venda (`maxSupply`).
+    /// Mints instance `tokenId` to `to` for free. It does not count towards the
+    /// sale round (`maxSupply`).
     function mintTo(address to, uint256 tokenId) external {
         if (msg.sender != minter && msg.sender != owner()) revert NotMinter();
         if (tokenId == 0) revert UnknownInstance(tokenId);
@@ -213,10 +214,10 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         emit Minted(tokenId, to, address(0), ETH, 0);
     }
 
-    // ===== recarga de créditos =====
+    // ===== credit top-ups =====
 
-    /// Recarrega os créditos de uma instância em ETH. Qualquer carteira pode
-    /// recarregar qualquer instância.
+    /// Tops up the credits of an instance in ETH. Any wallet can top up any
+    /// instance.
     function topUp(uint256 tokenId, address feeRecipient) external payable nonReentrant {
         if (msg.value == 0) revert ZeroAmount();
         if (_ownerOf(tokenId) == address(0)) revert UnknownInstance(tokenId);
@@ -225,8 +226,8 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         _distribute(ETH, msg.value, feeRecipient, partnerTopUpShareBps[feeRecipient]);
     }
 
-    /// Recarrega num token aceito. O evento registra o valor efetivamente
-    /// recebido, que é o que o backend credita.
+    /// Tops up in an accepted token. The event records the amount actually
+    /// received, which is what the backend credits.
     function topUpWithToken(uint256 tokenId, address token, uint256 amount, address feeRecipient)
         external
         nonReentrant
@@ -240,11 +241,11 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         _distribute(token, received, feeRecipient, partnerTopUpShareBps[feeRecipient]);
     }
 
-    // ===== distribuição e saque =====
+    // ===== distribution and withdrawal =====
 
-    /// Divide um pagamento: fatia do parceiro, reabastecimento do caixa de gas
-    /// (só em ETH) e o resto para a tesouraria. Tudo vira saldo sacável, menos
-    /// o reabastecimento, que vai direto para a operadora.
+    /// Splits a payment: the partner's share, the gas float refill (ETH only)
+    /// and the rest to the treasury. Everything becomes a withdrawable balance,
+    /// except the refill, which goes straight to the operator.
     function _distribute(address token, uint256 amount, address feeRecipient, uint256 shareBps) private {
         uint256 partnerPart = feeRecipient == address(0) ? 0 : (amount * shareBps) / BPS;
         if (partnerPart > 0) claimable[feeRecipient][token] += partnerPart;
@@ -254,9 +255,9 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         if (protocolPart > 0) claimable[treasury][token] += protocolPart;
     }
 
-    /// Completa o saldo da operadora até o alvo, usando no máximo `available`.
-    /// Se o envio falhar, nada é reabastecido e o valor segue para a
-    /// tesouraria: um problema na operadora não pode impedir um mint.
+    /// Tops the operator's balance up to the target, using at most `available`.
+    /// If the transfer fails, nothing is refilled and the amount goes to the
+    /// treasury: a problem with the operator must not block a mint.
     function _refillGasFloat(uint256 available) private returns (uint256 sent) {
         address operator_ = operator;
         if (operator_ == address(0)) return 0;
@@ -273,8 +274,8 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         emit GasFloatRefilled(operator_, sent);
     }
 
-    /// Saca o saldo acumulado de quem chama, no token indicado
-    /// (`address(0)` = ETH). Quem saca paga o gas.
+    /// Withdraws the caller's accrued balance in the given token (`address(0)`
+    /// = ETH). Whoever withdraws pays the gas.
     function withdraw(address token) external nonReentrant returns (uint256 amount) {
         amount = claimable[msg.sender][token];
         if (amount == 0) revert NothingToWithdraw();
@@ -286,8 +287,8 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         emit Withdrawn(msg.sender, token, amount);
     }
 
-    /// Puxa `amount` de quem chama e devolve o que de fato chegou (tokens com
-    /// taxa na transferência entregam menos do que o pedido).
+    /// Pulls `amount` from the caller and returns what actually arrived (tokens
+    /// with a transfer fee deliver less than requested).
     function _pull(address token, uint256 amount) private returns (uint256 received) {
         uint256 before = IERC20(token).balanceOf(address(this));
         IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
@@ -299,18 +300,19 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         if (!ok) revert EthTransferFailed();
     }
 
-    // ===== administração (multisig) =====
+    // ===== administration (contract owner) =====
 
-    /// Define se um token é aceito e o preço de mint nele. Uma rodada nova de
-    /// mint é uma chamada desta função mais `setMaxSupply`.
+    /// Sets whether a token is accepted and its mint price. A new mint round is
+    /// a call to this function plus `setMaxSupply`.
     function setPaymentToken(address token, bool accepted, uint256 mintPrice) external onlyOwner {
         paymentTokens[token] = PaymentToken({accepted: accepted, mintPrice: mintPrice});
         emit PaymentTokenSet(token, accepted, mintPrice);
     }
 
-    /// Liga o preço em dólar do mint em ETH; `pool == address(0)` desliga e
-    /// volta ao preço fixo. Consulta o pool na hora: um pool sem histórico
-    /// para a janela (cardinalidade baixa) é recusado aqui, não no mint.
+    /// Turns on dollar pricing for the ETH mint; `pool == address(0)` turns it
+    /// off and restores the fixed price. It reads the pool right away: a pool
+    /// without history for the window (low cardinality) is refused here, not at
+    /// mint time.
     function setUsdPricing(UsdPricing calldata pricing) external onlyOwner {
         if (pricing.pool != address(0)) {
             address token0 = IPoolTokens(pricing.pool).token0();
@@ -335,15 +337,15 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         emit MaxSupplySet(newMaxSupply);
     }
 
-    /// Troca a tesouraria. O saldo já acumulado continua da tesouraria
-    /// antiga, que o saca normalmente.
+    /// Changes the treasury. The balance already accrued still belongs to the
+    /// old treasury, which withdraws it as usual.
     function setTreasury(address newTreasury) external onlyOwner {
         if (newTreasury == address(0)) revert ZeroAddress();
         treasury = newTreasury;
         emit TreasurySet(newTreasury);
     }
 
-    /// `address(0)` como operadora desliga o reabastecimento.
+    /// `address(0)` as the operator turns the refill off.
     function setOperator(address newOperator, uint256 newGasFloatTarget) external onlyOwner {
         operator = newOperator;
         gasFloatTarget = newGasFloatTarget;
@@ -369,19 +371,19 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         emit TransferGuardSet(address(guard));
     }
 
-    // ===== metadados =====
+    // ===== metadata =====
 
-    /// Nome, descrição e imagem gerados on-chain (ver `InstanceArt`): não há
-    /// URL para sair do ar nem para alguém trocar.
+    /// Name, description and image generated on-chain (see `InstanceArt`):
+    /// there is no URL to go down or for anyone to change.
     function tokenURI(uint256 tokenId) public view override returns (string memory) {
         _requireOwned(tokenId);
         return InstanceArt.tokenURI(tokenId);
     }
 
-    // ===== transferência =====
+    // ===== transfer =====
 
-    /// Mint e burn passam direto; transferência entre carteiras consulta a
-    /// trava do contrato de execução.
+    /// Mint and burn go straight through; a transfer between wallets consults
+    /// the execution contract's lock.
     function _update(address to, uint256 tokenId, address auth) internal override returns (address from) {
         from = super._update(to, tokenId, auth);
         if (from != address(0) && to != address(0)) {

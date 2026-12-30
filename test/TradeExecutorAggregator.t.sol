@@ -29,7 +29,7 @@ contract TradeExecutorAggregatorTest is Test {
     uint256 constant FUNDS = 100_000e18;
     uint16 constant FEE = 50;
     bytes32 constant DECISION = keccak256("decision");
-    /// ln(2)/ln(1.0001): o tick em que o ativo vale 2 de cotação.
+    /// ln(2)/ln(1.0001): the tick at which the asset is worth 2 of quote.
     int24 constant TICK_2 = 6931;
 
     address key;
@@ -78,7 +78,8 @@ contract TradeExecutorAggregatorTest is Test {
         list[0] = value;
     }
 
-    /// Rota que entrega `amountOut` a `receiver` em troca de `amountIn`.
+    /// Route that delivers `amountOut` to `receiver` in exchange for
+    /// `amountIn`.
     function _route(Token tokenIn, Token tokenOut, uint256 amountIn, uint256 amountOut, address receiver)
         internal
         view
@@ -95,13 +96,13 @@ contract TradeExecutorAggregatorTest is Test {
         executor.openViaAggregator(_one(tokenId), _pair(), _one(quoteIn), minOut, FEE, block.timestamp, DECISION, route);
     }
 
-    /// Compra a 2 de cotação por ativo (sobre o que sobra depois da taxa).
+    /// Buys at 2 of quote per asset (on what is left after the fee).
     function _open(uint256 tokenId, uint256 quoteIn) internal {
         uint256 net = quoteIn - (quoteIn * FEE) / 10_000;
         _openVia(tokenId, quoteIn, 0, _route(usdg, nvda, net, net / 2, address(executor)));
     }
 
-    /// Vende a posição inteira por `quoteOut`.
+    /// Sells the whole position for `quoteOut`.
     function _close(uint256 tokenId, uint256 quoteOut) internal {
         (uint256 base,) = executor.positions(tokenId, key);
         vm.prank(operator);
@@ -116,7 +117,7 @@ contract TradeExecutorAggregatorTest is Test {
         );
     }
 
-    // ===== abrir e fechar =====
+    // ===== open and close =====
 
     function test_openAndCloseThroughTheAggregatorKeepEverythingInTheVault() public {
         _open(ALICE, 1_000e18);
@@ -125,7 +126,7 @@ contract TradeExecutorAggregatorTest is Test {
         assertEq(executor.claimable(treasury, address(usdg)), 5e18);
 
         _close(ALICE, 1_500e18);
-        // 1500 de volta, 7,5 de taxa.
+        // 1500 back, 7.5 of fee.
         assertEq(usdg.balanceOf(_vault(ALICE)), FUNDS - 1_000e18 + 1_492.5e18);
         assertEq(nvda.balanceOf(_vault(ALICE)), 0);
         assertEq(executor.claimable(treasury, address(usdg)), 12.5e18);
@@ -186,7 +187,7 @@ contract TradeExecutorAggregatorTest is Test {
         assertEq(base, 0);
     }
 
-    // ===== o que o contrato mede =====
+    // ===== what the contract measures =====
 
     function test_outputSentElsewhereDoesNotCount() public {
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.InsufficientOutput.selector, 0, 490e18));
@@ -213,15 +214,15 @@ contract TradeExecutorAggregatorTest is Test {
         _open(ALICE, 1_000e18);
         assertEq(usdg.balanceOf(address(executor)), 5e18);
 
-        // Rota que tenta puxar a entrada de Bob mais a taxa guardada: a
-        // aprovação é só da entrada, então a chamada falha.
+        // Route that tries to pull Bob's input plus the fee held: the approval
+        // covers only the input, so the call fails.
         vm.expectRevert(TradeExecutor.AggregatorCallFailed.selector);
         _openVia(BOB, 1_000e18, 0, _route(usdg, nvda, 1_000e18, 500e18, address(executor)));
         assertEq(usdg.balanceOf(address(executor)), 5e18);
     }
 
-    /// Sem referência de preço, uma operadora comprometida consegue desviar
-    /// um trade; a pausa por perda impede o segundo.
+    /// Without a price reference, a compromised operator can divert one trade;
+    /// the pause on loss blocks the second.
     function test_compromisedOperatorIsStoppedAfterOneTradePerPair() public {
         vm.prank(multisig);
         executor.setLossPause(5_000);
@@ -233,13 +234,13 @@ contract TradeExecutorAggregatorTest is Test {
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.InstancePaused.selector, ALICE));
         _open(ALICE, 1_000e18);
 
-        // Com referência de preço o mesmo desvio nem começa.
+        // With a price reference the same diversion does not even start.
         _setReference();
         vm.expectPartialRevert(TradeExecutor.PriceDeviation.selector);
         _openVia(BOB, 1_000e18, 0, _route(usdg, nvda, 995e18, 1, address(executor)));
     }
 
-    // ===== referência de preço =====
+    // ===== price reference =====
 
     function _setReference() internal {
         vm.startPrank(multisig);
@@ -252,14 +253,14 @@ contract TradeExecutorAggregatorTest is Test {
     function test_pairWithAReferencePoolIsHeldToItsAveragePrice() public {
         _setReference();
 
-        // 995 a preço médio 2 valem ~497,5; a rota entrega 400.
+        // 995 at average price 2 are worth ~497.5; the route delivers 400.
         vm.expectPartialRevert(TradeExecutor.PriceDeviation.selector);
         _openVia(ALICE, 1_000e18, 0, _route(usdg, nvda, 995e18, 400e18, address(executor)));
 
-        // Dentro da tolerância de 1% passa.
+        // Within the 1% tolerance it goes through.
         _openVia(ALICE, 1_000e18, 0, _route(usdg, nvda, 995e18, 494e18, address(executor)));
 
-        // Na saída também: 494 a 2 dá ~988; 800 é recusado.
+        // On the exit too: 494 at 2 gives ~988; 800 is refused.
         TradeExecutor.Route memory route = _route(nvda, usdg, 494e18, 800e18, address(executor));
         vm.expectPartialRevert(TradeExecutor.PriceDeviation.selector);
         vm.prank(operator);
@@ -294,7 +295,7 @@ contract TradeExecutorAggregatorTest is Test {
             _route(usdg, nvda, 995e18, 1, address(executor))
         );
 
-        // Fechar um par que nunca foi aberto.
+        // Closing a pair that was never opened.
         vm.expectRevert(TradeExecutor.InvalidPair.selector);
         vm.prank(operator);
         executor.closeViaAggregator(

@@ -3,6 +3,6 @@ cache/
 lib/
 broadcast/
 .env
-# Endereços de uma chain local: mudam a cada anvil.
+# Addresses of a local chain: they change with every anvil.
 deployments/local.json
 deployments/31337.json

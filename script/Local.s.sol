@@ -7,23 +7,23 @@ import {TradeExecutor} from "../src/TradeExecutor.sol";
 import {Token, MockWETH, MockAggregator, MockPool} from "../test/Mocks.sol";
 import {Deploy} from "./Deploy.s.sol";
 
-/// Uma chain local pronta para o motor operar pelo cofre, para os testes de
-/// ponta a ponta (o backend roda contra isto na CI):
+/// A local chain ready for the engine to trade through the vault, for the
+/// end-to-end tests (the backend runs against this in CI):
 ///
 ///   anvil &
 ///   forge script script/Local.s.sol --rpc-url http://127.0.0.1:8545 --broadcast
 ///
-/// Usa as contas padrão do anvil:
-///   0 — deployer e dono dos contratos;
-///   1 — operadora (a chave do motor) e `minter`;
-///   2 — dona do bot da casa 900001, que dá os limites dele.
+/// It uses anvil's default accounts:
+///  - 0: deployer and owner of the contracts;
+///  - 1: operator (the engine's key) and `minter`;
+///  - 2: owner of house bot 900001, who sets its limits.
 ///
-/// Implanta um WETH, um token (MEME) e um agregador de mentira que troca a
-/// um preço fixo (1 WETH = 1.000 MEME, nos dois sentidos), cunha o NFT
-/// 900001, libera 10 WETH por trade e põe no cofre 5 WETH e 1 ETH. O mint
-/// custa 100 USDG (de mentira, 18 casas), convertidos pelo preço médio de
-/// um pool WETH/USDG de mentira com o ETH a ~3.000 dólares. Os
-/// endereços vão para `deployments/local.json`.
+/// It deploys a WETH, a token (MEME) and a fake aggregator that swaps at a
+/// fixed price (1 WETH = 1,000 MEME, both ways), mints NFT 900001, allows 10
+/// WETH per trade and puts 5 WETH and 1 ETH in the vault. The mint costs 100
+/// USDG (fake, 18 decimals), converted at the average price of a fake WETH/USDG
+/// pool with ETH at ~3,000 dollars. The addresses go to
+/// `deployments/local.json`.
 contract Local is Deploy {
     uint256 constant DEPLOYER_KEY = 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80;
     uint256 constant OPERATOR_KEY = 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d;
@@ -51,7 +51,7 @@ contract Local is Deploy {
         quotes[0] = address(weth);
         Token usdg = new Token("USDG");
         MockPool pricePool = new MockPool(address(usdg), address(weth));
-        // ~3.000 USDG por WETH, os dois com 18 casas: ln(1/3000)/ln(1,0001).
+        // ~3,000 USDG per WETH, both with 18 decimals: ln(1/3000)/ln(1.0001).
         pricePool.setTwapTick(pricePool.token0() == address(usdg) ? int24(-80_067) : int24(80_067));
         BotInstanceNFT.UsdPricing memory usdPricing = BotInstanceNFT.UsdPricing({
             pool: address(pricePool),
@@ -77,7 +77,7 @@ contract Local is Deploy {
         });
         (nft, executor) = deploy(config, deployer);
 
-        // O bot da casa, com o cofre carregado antes de existir.
+        // The house bot, with its vault funded before it exists.
         nft.mintTo(houseOwner, HOUSE_BOT);
         address vault = executor.vaultOf(HOUSE_BOT);
         weth.mint(vault, 5e18);

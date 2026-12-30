@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity 0.8.28;
 
-/// Como montar as chamadas ao gerenciador de posições (NFT) de um fork do
-/// Uniswap V3. O executor fala com qualquer fork por um destes: o que muda
-/// entre forks é como o pool é identificado (taxa ou tick spacing) e, por
-/// isso, o `mint`. Retirar a faixa (`decreaseLiquidity`, `collect`, `burn`
-/// num `multicall`) é igual em todos.
+/// How to build the calls to the position manager (NFT) of a Uniswap V3 fork.
+/// The executor talks to any fork through one of these: what changes between
+/// forks is how the pool is identified (fee or tick spacing) and, because of
+/// that, the `mint`. Withdrawing the range (`decreaseLiquidity`, `collect`,
+/// `burn` in a `multicall`) is the same in all of them.
 ///
-/// Não guarda estado nem fundos. Fork novo = adaptador novo, cadastrado pelo
-/// multisig no executor, sem reimplantar o executor.
+/// It keeps no state or funds. A new fork means a new adapter, registered in
+/// the executor by the contract owner, without redeploying the executor.
 interface IV3PositionAdapter {
     struct Mint {
         address pool;
@@ -24,21 +24,22 @@ interface IV3PositionAdapter {
         uint256 deadline;
     }
 
-    /// Os tokens do pool, conferindo na factory que o pool é dela. Reverte se
-    /// não for: é o que impede a operadora de depositar num pool falso.
+    /// The tokens of the pool, checking with the factory that the pool is its
+    /// own. It reverts if not, which stops whoever trades from depositing in a
+    /// fake pool.
     function poolTokens(address factory, address pool) external view returns (address token0, address token1);
 
-    /// O tick atual do pool e o tick médio dos últimos `window` segundos. O
-    /// executor só mexe numa faixa com os dois perto um do outro: é o que
-    /// impede uma operadora comprometida de mover o pool, depositar ou retirar
-    /// no preço movido e desfazer.
+    /// The current tick of the pool and the average tick of the last `window`
+    /// seconds. The executor only touches a range when the two are close: this
+    /// stops a compromised operator from moving the pool, depositing or
+    /// withdrawing at the moved price and undoing it.
     function ticks(address pool, uint32 window) external view returns (int24 spot, int24 mean);
 
-    /// O calldata do `mint` no gerenciador.
+    /// The calldata of the manager's `mint`.
     function mintCall(Mint calldata params) external view returns (bytes memory);
 
-    /// O calldata que retira a faixa inteira, com a taxa ganha, para
-    /// `recipient`, e queima o NFT.
+    /// The calldata that withdraws the whole range, with the fees earned, to
+    /// `recipient`, and burns the NFT.
     function exitCall(
         uint256 nftId,
         uint128 liquidity,
@@ -112,7 +113,7 @@ interface ITickSpacingPositionManager {
         returns (uint256 tokenId, uint128 liquidity, uint256 amount0, uint256 amount1);
 }
 
-/// As chamadas comuns a todos os forks.
+/// The calls common to all forks.
 interface IV3PositionManager {
     struct DecreaseLiquidityParams {
         uint256 tokenId;
@@ -149,8 +150,8 @@ abstract contract V3PositionAdapterBase is IV3PositionAdapter {
     error NotFactoryPool(address pool);
     error NoSpotPrice(address pool);
 
-    /// O `slot0` muda de forma entre forks, mas começa sempre por
-    /// `(sqrtPriceX96, tick)`: só essas duas palavras são lidas.
+    /// `slot0` changes shape between forks, but always starts with
+    /// `(sqrtPriceX96, tick)`: only those two words are read.
     function ticks(address pool, uint32 window) external view returns (int24 spot, int24 mean) {
         (bool ok, bytes memory data) = pool.staticcall(abi.encodeWithSignature("slot0()"));
         if (!ok || data.length < 64) revert NoSpotPrice(pool);
@@ -166,7 +167,7 @@ abstract contract V3PositionAdapterBase is IV3PositionAdapter {
         int56 delta = cumulatives[1] - cumulatives[0];
         int56 span = int56(uint56(window));
         mean = int24(delta / span);
-        // Arredonda para baixo também nos ticks negativos.
+        // Rounds down for negative ticks too.
         if (delta < 0 && (delta % span != 0)) mean--;
     }
 
@@ -192,7 +193,7 @@ abstract contract V3PositionAdapterBase is IV3PositionAdapter {
     }
 }
 
-/// Uniswap V3 e os forks que identificam o pool pela taxa (`fee`, uint24).
+/// Uniswap V3 and the forks that identify the pool by its fee (`fee`, uint24).
 contract FeeTierAdapter is V3PositionAdapterBase {
     function poolTokens(address factory, address pool) external view returns (address token0, address token1) {
         token0 = IFeeTierPool(pool).token0();
@@ -222,7 +223,7 @@ contract FeeTierAdapter is V3PositionAdapterBase {
     }
 }
 
-/// Forks que identificam o pool pelo tick spacing (`int24`), como a Ramses V3.
+/// Forks that identify the pool by its tick spacing (`int24`), like Ramses V3.
 contract TickSpacingAdapter is V3PositionAdapterBase {
     function poolTokens(address factory, address pool) external view returns (address token0, address token1) {
         token0 = ITickSpacingPool(pool).token0();

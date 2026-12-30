@@ -50,9 +50,9 @@ jobs:
         working-directory: contracts
         run: forge build --sizes
 
-      # O deploy de verdade passa pelo mesmo `Deploy.deploy` que o script
-      # local: implantar numa chain (anvil) é o teste dele. O backend roda os
-      # testes de ponta a ponta contra esta mesma chain.
+      # The real deploy goes through the same `Deploy.deploy` as the local
+      # script: deploying on a chain (anvil) is its test. The backend runs its
+      # end-to-end tests against this same chain.
       - name: Deploy on a local chain (anvil)
         working-directory: contracts
         run: |

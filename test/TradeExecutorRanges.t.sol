@@ -15,9 +15,9 @@ import {
 } from "../src/V3PositionAdapters.sol";
 import {Token, MockWETH, MockPool, MockFactory, MockPositionManager} from "./Mocks.sol";
 
-/// Faixas de liquidez (ordem limite, LP) em forks do Uniswap V3: um
-/// gerenciador que identifica o pool pelo tick spacing (como a Ramses) e um
-/// pela taxa (como o Uniswap), cada um com o seu adaptador.
+/// Liquidity ranges (limit order, LP) on Uniswap V3 forks: a manager that
+/// identifies the pool by tick spacing (like Ramses) and one by fee (like
+/// Uniswap), each with its own adapter.
 contract TradeExecutorRangesTest is Test {
     BotInstanceNFT nft;
     TradeExecutor executor;
@@ -71,7 +71,7 @@ contract TradeExecutorRangesTest is Test {
         nvda.mint(_vault(), FUNDS);
     }
 
-    /// Janela de 10 minutos, 100 ticks (~1%) de tolerância.
+    /// 10-minute window, 100 ticks (~1%) of tolerance.
     function _venue(address venueFactory, IV3PositionAdapter adapter, bool enabled, bool exempt)
         internal
         pure
@@ -84,7 +84,7 @@ contract TradeExecutorRangesTest is Test {
         return executor.vaultOf(ALICE);
     }
 
-    /// Valores de uma faixa em (token0, token1), a partir de cotação e ativo.
+    /// Amounts of a range in (token0, token1), from quote and asset.
     function _amounts(uint256 quoteAmount, uint256 baseAmount) internal view returns (uint256, uint256) {
         return quoteIs0 ? (quoteAmount, baseAmount) : (baseAmount, quoteAmount);
     }
@@ -139,15 +139,15 @@ contract TradeExecutorRangesTest is Test {
         executor.closeRange(p);
     }
 
-    // ===== abrir =====
+    // ===== open =====
 
     function test_buyOrderPutsTheRangeNftInTheVaultAndChargesOnWhatEntered() public {
-        // O gerenciador usa 80% do oferecido: 800 entram, 200 voltam.
+        // The manager uses 80% of what was offered: 800 go in, 200 come back.
         ramses.setFillBps(8_000);
         uint256 nftId = _openRange(ramses, 1_000e18, 0);
 
         assertEq(ramses.ownerOf(nftId), _vault());
-        // 0,5% sobre os 800 que entraram = 4.
+        // 0.5% on the 800 that went in = 4.
         assertEq(usdg.balanceOf(_vault()), FUNDS - 800e18 - 4e18);
         assertEq(executor.claimable(treasury, address(usdg)), 4e18);
         assertEq(usdg.balanceOf(address(executor)), 4e18);
@@ -168,7 +168,7 @@ contract TradeExecutorRangesTest is Test {
         assertEq(executor.claimable(treasury, address(usdg)), 5e18);
 
         _closeRange(nftId);
-        // 5 de taxa na entrada e 5 na saída.
+        // 5 of fee on the way in and 5 on the way out.
         assertEq(usdg.balanceOf(_vault()), FUNDS - 10e18);
     }
 
@@ -229,11 +229,11 @@ contract TradeExecutorRangesTest is Test {
         vm.prank(operator);
         executor.openRange(p);
 
-        // Uma faixa só de ativo (vender o que já está no cofre) não conta
-        // no limite de cotação...
+        // An asset-only range (selling what is already in the vault) does not
+        // count towards the quote limit...
         _openRange(ramses, 0, 50_000e18);
 
-        // ...mas respeita a pausa e o mercado liberado.
+        // ...but it respects the pause and the allowed market.
         vm.prank(alice);
         executor.setLimits(ALICE, 10_000e18, true, false);
         p = _params(ramses, 0, 1e18);
@@ -271,15 +271,16 @@ contract TradeExecutorRangesTest is Test {
         executor.openRange(p);
     }
 
-    // ===== fechar =====
+    // ===== close =====
 
     function test_crossedSellOrderReturnsTheQuoteMinusTheFee() public {
-        // Ordem limite de venda: 500 de ativo numa faixa acima do preço.
+        // Limit sell order: 500 of asset in a range above the price.
         uint256 nftId = _openRange(ramses, 0, 500e18);
         assertEq(nvda.balanceOf(_vault()), FUNDS - 500e18);
         assertEq(executor.claimable(treasury, address(usdg)), 0);
 
-        // O preço cruzou: a faixa virou 1000 de cotação, mais 3 de taxa do pool.
+        // The price crossed: the range became 1000 of quote, plus 3 of pool
+        // fees.
         usdg.mint(address(ramses), 1_003e18);
         (uint256 e0, uint256 e1) = _amounts(1_003e18, 0);
         ramses.setExitAmounts(nftId, e0, e1);
@@ -324,7 +325,7 @@ contract TradeExecutorRangesTest is Test {
         executor.closeRange(c);
     }
 
-    // ===== o dono tirou o NFT =====
+    // ===== the owner took the NFT =====
 
     function test_ownerTakesTheRangeNftAndTheOperatorCanOnlyDropItAfter() public {
         uint256 nftId = _openRange(ramses, 1_000e18, 0);
@@ -360,21 +361,21 @@ contract TradeExecutorRangesTest is Test {
         executor.dropRange(ALICE, nftId);
     }
 
-    // ===== trava de preço =====
+    // ===== price guard =====
 
     function test_rangeIsRefusedWhenThePoolWasMovedAwayFromItsAverage() public {
-        // Preço médio no tick 0; alguém empurrou o pool para o tick 500.
+        // Average price at tick 0; someone pushed the pool to tick 500.
         pool.setSpotTick(500);
         TradeExecutor.RangeOpen memory p = _params(ramses, 1_000e18, 0);
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.RangePriceDeviation.selector, int24(500), int24(0)));
         vm.prank(operator);
         executor.openRange(p);
 
-        // Dentro de 100 ticks passa.
+        // Within 100 ticks it goes through.
         pool.setSpotTick(-100);
         uint256 nftId = _openRange(ramses, 1_000e18, 0);
 
-        // Fechar também espera o preço voltar.
+        // Closing also waits for the price to come back.
         pool.setTwapTick(-300);
         TradeExecutor.RangeClose memory c = _closeParams(nftId);
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.RangePriceDeviation.selector, int24(-100), int24(-300)));
@@ -394,7 +395,7 @@ contract TradeExecutorRangesTest is Test {
         _openRange(ramses, 1_000e18, 0);
     }
 
-    // ===== administração =====
+    // ===== administration =====
 
     function test_onlyTheMultisigRegistersVenues() public {
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, operator));

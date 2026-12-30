@@ -29,15 +29,15 @@ interface IUnlockCallback {
     function unlockCallback(bytes calldata data) external returns (bytes memory);
 }
 
-/// PoolManager de mentira com a contabilidade do verdadeiro: a troca só gera
-/// saldos a acertar, e `unlock` falha se sobrar qualquer coisa em aberto — é
-/// o que obriga quem chama a pagar a entrada e retirar a saída do jeito certo.
-/// Preço fixo e configurável por pool; ETH nativo é `address(0)`.
+/// Fake PoolManager with the accounting of the real one: the swap only creates
+/// balances to settle, and `unlock` fails if anything is left open, which
+/// forces the caller to pay the input and take the output the right way. Fixed
+/// price, configurable per pool; native ETH is `address(0)`.
 contract MockPoolManager {
-    /// currency1 recebido por currency0, como fração.
+    /// currency1 received per currency0, as a fraction.
     mapping(bytes32 poolId => uint256) public priceNum;
     mapping(bytes32 poolId => uint256) public priceDen;
-    /// Máximo de entrada que o pool absorve.
+    /// Maximum input the pool absorbs.
     uint256 public maxFill = type(uint256).max;
 
     address private locker;
@@ -95,7 +95,7 @@ contract MockPoolManager {
 
         (address currencyIn, address currencyOut) =
             params.zeroForOne ? (key.currency0, key.currency1) : (key.currency1, key.currency0);
-        // Quem troca passa a dever a entrada e a ter a saída a receber.
+        // Whoever swaps now owes the input and has the output to receive.
         _account(currencyIn, -int256(amountIn));
         _account(currencyOut, int256(amountOut));
 
@@ -115,7 +115,7 @@ contract MockPoolManager {
             paid = msg.value;
             _account(address(0), int256(paid));
         } else {
-            // Como no verdadeiro: conta o que chegou desde o `sync`.
+            // Like the real one: it counts what arrived since `sync`.
             require(synced != address(0), "sync first");
             paid = IERC20(synced).balanceOf(address(this)) - syncedBalance;
             _account(synced, int256(paid));
@@ -156,7 +156,7 @@ contract UniswapV4AdapterTest is Test {
         nvda = new Token("NVDA");
         adapter = new UniswapV4Adapter(multisig, address(manager), address(weth));
 
-        // Liquidez do "pool".
+        // Liquidity of the "pool".
         usdg.mint(address(manager), 1e30);
         nvda.mint(address(manager), 1e30);
         vm.deal(address(manager), 1e30);
@@ -172,19 +172,19 @@ contract UniswapV4AdapterTest is Test {
         vm.stopPrank();
     }
 
-    /// Pool dos dois tokens, na ordem que a v4 exige, a `quotePerBase`.
+    /// Pool of the two tokens, in the order v4 requires, at `quotePerBase`.
     function _pool(address base, address quote, uint256 quotePerBase, address hooks)
         internal
         returns (PoolKey memory key)
     {
         bool baseIs0 = base < quote;
         key = PoolKey(baseIs0 ? base : quote, baseIs0 ? quote : base, 3000, 60, hooks);
-        // priceNum/priceDen = currency1 por currency0.
+        // priceNum/priceDen = currency1 per currency0.
         if (baseIs0) manager.setPrice(key, quotePerBase, 1);
         else manager.setPrice(key, 1, quotePerBase);
     }
 
-    // ===== ERC-20 dos dois lados =====
+    // ===== ERC-20 on both sides =====
 
     function test_swapsAnErc20PairBothWaysAndKeepsNothing() public {
         PoolKey memory pool = _pool(address(nvda), address(usdg), 2, address(0));
@@ -200,27 +200,27 @@ contract UniswapV4AdapterTest is Test {
         assertEq(out, 1_000e18);
         assertEq(usdg.balanceOf(receiver), 1_000e18);
 
-        // Nada fica no adaptador entre uma chamada e outra.
+        // Nothing stays in the adapter between calls.
         assertEq(usdg.balanceOf(address(adapter)), 0);
         assertEq(nvda.balanceOf(address(adapter)), 0);
         assertEq(address(adapter).balance, 0);
     }
 
-    // ===== pool em ETH nativo =====
+    // ===== native ETH pool =====
 
     function test_poolInNativeEthIsTradedWithWeth() public {
-        // Pool NVDA/ETH: currency0 é o ETH (address(0)). 1 ETH = 100 NVDA.
+        // NVDA/ETH pool: currency0 is ETH (address(0)). 1 ETH = 100 NVDA.
         PoolKey memory pool = PoolKey(address(0), address(nvda), 3000, 60, address(0));
         manager.setPrice(pool, 100, 1);
 
-        // Entra WETH, o adaptador desembrulha e paga o pool em ETH.
+        // WETH comes in, the adapter unwraps it and pays the pool in ETH.
         vm.prank(trader);
         uint256 out = adapter.swap(pool, address(weth), address(nvda), 2e18, 0, receiver);
         assertEq(out, 200e18);
         assertEq(nvda.balanceOf(receiver), 200e18);
         assertEq(weth.balanceOf(trader), 98e18);
 
-        // Sai ETH do pool, o adaptador embrulha e entrega WETH.
+        // ETH comes out of the pool, the adapter wraps it and delivers WETH.
         vm.prank(trader);
         out = adapter.swap(pool, address(nvda), address(weth), 300e18, 0, receiver);
         assertEq(out, 3e18);
@@ -238,11 +238,11 @@ contract UniswapV4AdapterTest is Test {
         adapter.swap(pool, address(weth), address(nvda), 1e18, 0, receiver);
 
         assertEq(nvda.balanceOf(receiver), 1e18);
-        // O pool recebeu WETH, não ETH.
+        // The pool received WETH, not ETH.
         assertEq(weth.balanceOf(address(manager)), 1e18);
     }
 
-    // ===== o que é recusado =====
+    // ===== what is refused =====
 
     function test_hookedPoolsNeedTheHookApproved() public {
         PoolKey memory pool = _pool(address(nvda), address(usdg), 2, hook);
@@ -265,18 +265,18 @@ contract UniswapV4AdapterTest is Test {
     function test_poolMustBeOfTheTwoTokensAndSorted() public {
         PoolKey memory pool = _pool(address(nvda), address(usdg), 2, address(0));
 
-        // Token que não é do pool.
+        // Token that is not in the pool.
         vm.expectRevert(UniswapV4Adapter.PoolDoesNotMatchTokens.selector);
         vm.prank(trader);
         adapter.swap(pool, address(weth), address(nvda), 1e18, 0, receiver);
 
-        // Moedas fora de ordem: não é uma chave de pool válida.
+        // Currencies out of order: not a valid pool key.
         PoolKey memory unsorted = PoolKey(pool.currency1, pool.currency0, 3000, 60, address(0));
         vm.expectRevert(UniswapV4Adapter.PoolDoesNotMatchTokens.selector);
         vm.prank(trader);
         adapter.swap(unsorted, address(usdg), address(nvda), 1e18, 0, receiver);
 
-        // O mesmo token dos dois lados.
+        // The same token on both sides.
         vm.expectRevert(UniswapV4Adapter.PoolDoesNotMatchTokens.selector);
         vm.prank(trader);
         adapter.swap(pool, address(usdg), address(usdg), 1e18, 0, receiver);
@@ -302,7 +302,7 @@ contract UniswapV4AdapterTest is Test {
         vm.prank(trader);
         adapter.swap(pool, address(usdg), address(nvda), 1e18, 0, address(0));
 
-        // Nenhuma das recusas levou dinheiro.
+        // None of the refusals took any money.
         assertEq(usdg.balanceOf(trader), 1_000_000e18);
     }
 
@@ -315,7 +315,8 @@ contract UniswapV4AdapterTest is Test {
         vm.prank(trader);
         adapter.unlockCallback(data);
 
-        // Nem o próprio PoolManager, fora de um swap começado pelo adaptador.
+        // Not even the PoolManager itself, outside a swap started by the
+        // adapter.
         vm.expectRevert(UniswapV4Adapter.BadCallback.selector);
         vm.prank(address(manager));
         adapter.unlockCallback(data);
@@ -335,7 +336,7 @@ contract UniswapV4AdapterTest is Test {
         new UniswapV4Adapter(multisig, address(manager), address(0));
     }
 
-    // ===== pelo executor =====
+    // ===== through the executor =====
 
     TradeExecutor executor;
     address treasury = makeAddr("treasury");
@@ -343,7 +344,7 @@ contract UniswapV4AdapterTest is Test {
     address alice = makeAddr("alice");
     uint256 aliceId;
 
-    /// Executor com o adaptador aprovado como destino, e uma instância pronta.
+    /// Executor with the adapter approved as a target, and an instance ready.
     function _setUpExecutor() internal {
         BotInstanceNFT nft = new BotInstanceNFT(multisig, treasury, 1_000, 0);
         executor = new TradeExecutor(multisig, IERC721(address(nft)), address(weth), operator, treasury, 50);
@@ -360,7 +361,7 @@ contract UniswapV4AdapterTest is Test {
         usdg.mint(executor.vaultOf(aliceId), 10_000e18);
     }
 
-    /// Rota pelo adaptador, com a saída voltando ao executor.
+    /// Route through the adapter, with the output going back to the executor.
     function _v4Route(PoolKey memory pool, Token tokenIn, Token tokenOut, uint256 amountIn)
         internal
         view
@@ -379,15 +380,16 @@ contract UniswapV4AdapterTest is Test {
         list[0] = value;
     }
 
-    /// O caminho inteiro: o executor tira a cotação do cofre, usa o
-    /// adaptador como destino do caminho do agregador e põe o ativo no cofre.
+    /// The whole path: the executor takes the quote from the vault, uses the
+    /// adapter as the target of the aggregator path and puts the asset in the
+    /// vault.
     function test_executorTradesAV4PoolThroughTheAdapter() public {
         _setUpExecutor();
         address vault = executor.vaultOf(aliceId);
         PoolKey memory pool = _pool(address(nvda), address(usdg), 2, address(0));
         TradeExecutor.Pair memory pair = TradeExecutor.Pair(address(nvda), address(usdg));
 
-        // Entra a 2: 1000 menos 0,5% de taxa = 995 trocados.
+        // Enters at 2: 1000 minus the 0.5% fee = 995 swapped.
         vm.prank(operator);
         executor.openViaAggregator(
             _one(aliceId),
@@ -401,7 +403,7 @@ contract UniswapV4AdapterTest is Test {
         );
         assertEq(nvda.balanceOf(vault), 497.5e18);
 
-        // Sai a 3: 1492,5, menos 0,5%.
+        // Exits at 3: 1492.5, minus 0.5%.
         _pool(address(nvda), address(usdg), 3, address(0));
         vm.prank(operator);
         executor.closeViaAggregator(

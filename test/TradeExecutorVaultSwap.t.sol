@@ -9,9 +9,9 @@ import {TradeExecutor} from "../src/TradeExecutor.sol";
 import {TickSpacingAdapter, V3PositionAdapterBase} from "../src/V3PositionAdapters.sol";
 import {Token, MockWETH, MockPool, MockFactory, MockPositionManager, MockAggregator} from "./Mocks.sol";
 
-/// A troca dentro do cofre (`swapInVault`), que serve às faixas: equilibrar
-/// uma posição de liquidez, converter WETH em USDG e vender, no stop ou no
-/// cancelamento, o que uma faixa trouxe.
+/// The swap inside the vault (`swapInVault`), which serves the ranges:
+/// balancing a liquidity position, converting WETH into USDG and selling, on a
+/// stop or a cancellation, what a range brought in.
 contract TradeExecutorVaultSwapTest is Test {
     BotInstanceNFT nft;
     TradeExecutor executor;
@@ -45,7 +45,7 @@ contract TradeExecutorVaultSwapTest is Test {
         usdg = new Token("USDG");
         nvda = new Token("NVDA");
         other = new Token("OTHER");
-        // Preço médio no tick 0: um ativo vale uma cotação.
+        // Average price at tick 0: one asset is worth one quote.
         pool = new MockPool(address(usdg), address(nvda));
         quotes = new MockPool(address(weth), address(usdg));
         factory = new MockFactory();
@@ -75,7 +75,7 @@ contract TradeExecutorVaultSwapTest is Test {
         weth.mint(_vault(), FUNDS);
     }
 
-    /// Janela de 10 minutos, 100 ticks de tolerância para as faixas.
+    /// 10-minute window, 100 ticks of tolerance for the ranges.
     function _venue(bool enabled, bool exempt) internal view returns (TradeExecutor.PositionVenue memory) {
         return TradeExecutor.PositionVenue(address(factory), adapter, enabled, exempt, 600, 100);
     }
@@ -102,7 +102,7 @@ contract TradeExecutorVaultSwapTest is Test {
         });
     }
 
-    /// Rota que troca `amountIn` por `amountOut`, entregando ao executor.
+    /// Route that swaps `amountIn` for `amountOut`, delivering to the executor.
     function _route(Token tokenIn, Token tokenOut, uint256 amountIn, uint256 amountOut)
         internal
         view
@@ -124,19 +124,19 @@ contract TradeExecutorVaultSwapTest is Test {
         return executor.swapInVault(p, route);
     }
 
-    // ===== vender o ativo =====
+    // ===== sell the asset =====
 
     function test_sellingTheAssetChargesOnTheQuoteThatCameOut() public {
         uint256 out = _swap(operator, _params(pool, nvda, 1_000e18), _route(nvda, usdg, 1_000e18, 990e18));
 
-        // 0,5% sobre os 990 que saíram.
+        // 0.5% on the 990 that came out.
         uint256 fee = (990e18 * uint256(FEE)) / 10_000;
         assertEq(out, 990e18 - fee);
         assertEq(nvda.balanceOf(_vault()), FUNDS - 1_000e18);
         assertEq(usdg.balanceOf(_vault()), FUNDS + 990e18 - fee);
         assertEq(executor.claimable(treasury, address(usdg)), fee);
         assertEq(usdg.balanceOf(address(executor)), fee);
-        // Não vira posição.
+        // It does not become a position.
         (uint256 base,) = executor.positions(ALICE, address(pool));
         assertEq(base, 0);
     }
@@ -162,7 +162,7 @@ contract TradeExecutorVaultSwapTest is Test {
         _swap(operator, _params(pool, nvda, 1_000e18), _route(nvda, usdg, 1_000e18, 990e18));
     }
 
-    // ===== comprar o ativo =====
+    // ===== buy the asset =====
 
     function test_buyingTheAssetChargesOnTheQuoteThatWentIn() public {
         uint256 fee = (1_000e18 * uint256(FEE)) / 10_000;
@@ -203,10 +203,11 @@ contract TradeExecutorVaultSwapTest is Test {
         _swap(operator, _params(pool, usdg, 1_000e18), _route(usdg, nvda, 995e18, 990e18));
     }
 
-    // ===== uma cotação pela outra =====
+    // ===== one quote for the other =====
 
     function test_convertingOneQuoteIntoTheOtherOnlyChecksPauseAndCap() public {
-        // O pool WETH/USDG não foi liberado pelo dono, e não precisa.
+        // The WETH/USDG pool was not allowed by the owner, and does not need to
+        // be.
         uint256 fee = (1_000e18 * uint256(FEE)) / 10_000;
         _swap(operator, _params(quotes, weth, 1_000e18), _route(weth, usdg, 1_000e18 - fee, 990e18));
         assertEq(usdg.balanceOf(_vault()), FUNDS + 990e18);
@@ -223,7 +224,7 @@ contract TradeExecutorVaultSwapTest is Test {
         _swap(operator, _params(quotes, weth, 1_000e18), _route(weth, usdg, 1_000e18 - fee, 990e18));
     }
 
-    // ===== o par =====
+    // ===== the pair =====
 
     function test_thePairMustHaveAQuoteToken() public {
         MockPool exotic = new MockPool(address(nvda), address(other));
@@ -261,10 +262,10 @@ contract TradeExecutorVaultSwapTest is Test {
         _swap(operator, _params(pool, nvda, 1_000e18), route);
     }
 
-    // ===== preço =====
+    // ===== price =====
 
     function test_outputBelowTheAverageBeyondTheToleranceIsRefused() public {
-        // Média em 1:1 e tolerância de 3%: 960 por 1.000 não passa.
+        // Average at 1:1 and 3% tolerance: 960 for 1,000 does not go through.
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.PriceDeviation.selector, 960e18, 1_000e18));
         _swap(operator, _params(pool, nvda, 1_000e18), _route(nvda, usdg, 1_000e18, 960e18));
 
@@ -301,7 +302,7 @@ contract TradeExecutorVaultSwapTest is Test {
         _swap(operator, _params(pool, nvda, 1_000e18), _route(nvda, usdg, 1_000e18, 960e18));
     }
 
-    // ===== quem chama e a taxa =====
+    // ===== who calls and the fee =====
 
     function test_onlyTheOperatorOrTheOwnersSignerSwaps() public {
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
