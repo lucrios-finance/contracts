@@ -6,33 +6,33 @@ import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {BotInstanceNFT} from "../src/BotInstanceNFT.sol";
 import {TradeExecutor} from "../src/TradeExecutor.sol";
 
-/// Implanta o `BotInstanceNFT` e o `TradeExecutor`, configura o que a
-/// operadora precisa e entrega os dois ao dono final.
+/// Deploys `BotInstanceNFT` and `TradeExecutor`, configures what the operator
+/// needs and hands both to the final owner.
 ///
 ///   forge script script/Deploy.s.sol --rpc-url $RPC --broadcast --private-key $DEPLOYER_KEY
 ///
-/// Variáveis: OWNER (multisig), TREASURY, OPERATOR (a chave do motor, também
-/// `minter` do NFT), WETH, VOLUME_FEE_BPS, AGGREGATORS e QUOTE_TOKENS
-/// (endereços separados por vírgula), MINT_PRICE_WEI (o preço do mint em
-/// ETH, em wei; obrigatório, para o NFT não nascer grátis por esquecimento)
-/// e, opcional, MAX_SUPPLY. Depois, o multisig muda o preço (e aceita outros
-/// tokens, como o USDG) com `setPaymentToken`.
+/// Variables: OWNER (the wallet that will own the contracts), TREASURY,
+/// OPERATOR (the engine's key, also the NFT's `minter`), WETH, VOLUME_FEE_BPS,
+/// AGGREGATORS and QUOTE_TOKENS (comma-separated addresses), MINT_PRICE_WEI
+/// (the ETH mint price, in wei; required, so the NFT is never deployed free by
+/// mistake) and, optionally, MAX_SUPPLY. Afterwards, the owner changes the
+/// price (and accepts other tokens, like USDG) with `setPaymentToken`.
 ///
-/// Preço em dólar (opcional): com PRICE_POOL (um pool v3 WETH/dólar, o
-/// WETH/USDG da Ramses), o mint em ETH passa a custar MINT_PRICE_USD
-/// (em unidades do token de dólar: 100 USDG = 100000000) ao preço médio
-/// do pool, e o mint no token de dólar (MINT_USD_TOKEN) é ligado ao mesmo
-/// preço. TWAP_WINDOW (segundos, padrão 1800) é a janela; MINT_MIN_WEI e
-/// MINT_MAX_WEI (padrão: metade e o dobro de MINT_PRICE_WEI) seguram o
-/// preço contra um pool manipulado. MINT_PRICE_WEI vira o preço de reserva,
-/// usado se o multisig desligar o preço em dólar.
+/// Dollar pricing (optional): with PRICE_POOL (a v3 WETH/dollar pool, Ramses'
+/// WETH/USDG), the ETH mint costs MINT_PRICE_USD (in units of the dollar token:
+/// 100 USDG = 100000000) at the pool's average price, and the mint in the
+/// dollar token (MINT_USD_TOKEN) is turned on at the same price. TWAP_WINDOW
+/// (seconds, default 1800) is the window; MINT_MIN_WEI and MINT_MAX_WEI
+/// (default: half and double MINT_PRICE_WEI) hold the price against a
+/// manipulated pool. MINT_PRICE_WEI becomes the fallback price, used if the
+/// owner turns dollar pricing off.
 ///
-/// A configuração é feita com o deployer como dono; no fim a posse passa
-/// ao OWNER em dois passos (`Ownable2Step`): ele precisa chamar
-/// `acceptOwnership` nos dois contratos. Fora de uma chain local, o OWNER não
-/// pode ser o próprio deployer, a não ser com ALLOW_DEPLOYER_OWNER=true.
+/// The configuration is done with the deployer as the owner; at the end
+/// ownership goes to OWNER in two steps (`Ownable2Step`): it has to call
+/// `acceptOwnership` on both contracts. Outside a local chain, OWNER cannot be
+/// the deployer itself, unless ALLOW_DEPLOYER_OWNER=true.
 ///
-/// Os endereços vão para `deployments/<chainid>.json`.
+/// The addresses go to `deployments/<chainid>.json`.
 contract Deploy is Script {
     struct Config {
         address owner;
@@ -41,15 +41,15 @@ contract Deploy is Script {
         address weth;
         uint16 volumeFeeBps;
         uint256 maxSupply;
-        /// Preço do mint em ETH, em wei.
+        /// ETH mint price, in wei.
         uint256 mintPrice;
         address[] aggregators;
         address[] quoteTokens;
-        /// `pool == address(0)`: só o preço fixo em ETH.
+        /// `pool == address(0)`: only the fixed price in ETH.
         BotInstanceNFT.UsdPricing usdPricing;
     }
 
-    /// Chains de teste: anvil e hardhat.
+    /// Test chains: anvil and hardhat.
     function _isLocal() internal view returns (bool) {
         return block.chainid == 31337;
     }
@@ -72,7 +72,7 @@ contract Deploy is Script {
         (, address deployer,) = vm.readCallers();
         require(
             _isLocal() || config.owner != deployer || vm.envOr("ALLOW_DEPLOYER_OWNER", false),
-            "OWNER is the deployer: point it at the multisig (or ALLOW_DEPLOYER_OWNER=true)"
+            "OWNER is the deployer: point it at another wallet (or ALLOW_DEPLOYER_OWNER=true)"
         );
         (nft, executor) = deploy(config, deployer);
         vm.stopBroadcast();
@@ -95,24 +95,24 @@ contract Deploy is Script {
         });
     }
 
-    /// Implanta e configura, com `deployer` como dono durante a configuração.
-    /// Deve ser chamada dentro de um broadcast do deployer.
+    /// Deploys and configures, with `deployer` as the owner during the
+    /// configuration. It must be called inside a broadcast of the deployer.
     function deploy(Config memory config, address deployer)
         public
         returns (BotInstanceNFT nft, TradeExecutor executor)
     {
-        // Mint pago em ETH; o id escolhido pelo motor (`mintTo`) continua
-        // grátis para o minter.
+        // Mint paid in ETH; the id chosen by the engine (`mintTo`) is still
+        // free for the minter.
         nft = new BotInstanceNFT(deployer, config.treasury, config.maxSupply, config.mintPrice);
         executor = new TradeExecutor(
             deployer, IERC721(address(nft)), config.weth, config.operator, config.treasury, config.volumeFeeBps
         );
 
-        // O motor cunha os NFTs com o id da instância no banco.
+        // The engine mints the NFTs with the instance id in the database.
         nft.setMinter(config.operator);
-        // Preço em dólar: o mint em ETH segue o pool e o token de dólar é
-        // aceito pelo mesmo valor. `setUsdPricing` consulta o pool: sem
-        // histórico para a janela, a implantação para aqui.
+        // Dollar pricing: the ETH mint follows the pool and the dollar token is
+        // accepted at the same value. `setUsdPricing` reads the pool: without
+        // history for the window, the deployment stops here.
         if (config.usdPricing.pool != address(0)) {
             nft.setUsdPricing(config.usdPricing);
             nft.setPaymentToken(config.usdPricing.usd, true, config.usdPricing.usdPrice);

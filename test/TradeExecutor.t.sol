@@ -9,7 +9,7 @@ import {TradeExecutor} from "../src/TradeExecutor.sol";
 import {InstanceVault} from "../src/InstanceVault.sol";
 import {Token, MockWETH, MockPool} from "./Mocks.sol";
 
-/// O caminho do pool direto, os cofres e a taxa de volume.
+/// The direct pool path, the vaults and the volume fee.
 contract TradeExecutorTest is Test {
     BotInstanceNFT nft;
     TradeExecutor executor;
@@ -30,11 +30,12 @@ contract TradeExecutorTest is Test {
     uint256 constant BOB = 2;
     uint256 constant CAROL = 3;
     uint256 constant FUNDS = 100_000e18;
-    /// 0,5%.
+    /// 0.5%.
     uint16 constant FEE = 50;
     bytes32 constant DECISION = keccak256("decision");
 
-    // Tick do preço médio para cada preço do ativo em cotação usado nos testes.
+    // Average price tick for each price of the asset in quote used in the
+    // tests.
     int24 constant TICK_2 = 6931;
     int24 constant TICK_3 = 10986;
     int24 constant TICK_1 = 0;
@@ -60,9 +61,9 @@ contract TradeExecutorTest is Test {
         _price(2, TICK_2);
     }
 
-    /// Minta a instância, libera o mercado, define o limite e deposita no
-    /// cofre — o que um usuário faz no onboarding. O cofre ainda não existe:
-    /// o depósito vai para o endereço previsto.
+    /// Mints the instance, allows the market, sets the limit and deposits in
+    /// the vault, which is what a user does at onboarding. The vault does not
+    /// exist yet: the deposit goes to its predicted address.
     function _onboard(address user) internal {
         vm.startPrank(user);
         uint256 tokenId = nft.mint(address(0));
@@ -76,7 +77,7 @@ contract TradeExecutorTest is Test {
         return executor.vaultOf(tokenId);
     }
 
-    /// Preço do ativo em cotação: o de execução e o médio.
+    /// Price of the asset in quote: the execution one and the average one.
     function _price(uint256 quotePerBase, int24 twapTick) internal {
         _execPrice(quotePerBase * 1000);
         pool.setTwapTick(baseIsToken0 ? twapTick : -twapTick);
@@ -102,7 +103,7 @@ contract TradeExecutorTest is Test {
         executor.closePositions(_one(tokenId), address(pool), 0, FEE, block.timestamp, DECISION);
     }
 
-    // ===== cofres =====
+    // ===== vaults =====
 
     function test_vaultIsCreatedOnTheFirstTradeAtThePredictedAddress() public {
         address vault = _vault(ALICE);
@@ -120,7 +121,7 @@ contract TradeExecutorTest is Test {
     function test_anyoneCanCreateAVaultAndOnlyOnce() public {
         address vault = executor.createVault(ALICE);
         assertEq(vault, _vault(ALICE));
-        // Chamar de novo devolve o mesmo cofre.
+        // Calling it again returns the same vault.
         assertEq(executor.createVault(ALICE), vault);
 
         vm.expectRevert(InstanceVault.AlreadyInitialized.selector);
@@ -168,7 +169,7 @@ contract TradeExecutorTest is Test {
         _open(ALICE, 1_000e18);
         InstanceVault vault = InstanceVault(payable(_vault(ALICE)));
 
-        // Com posição aberta: não há trava.
+        // With an open position: there is no lock.
         vm.prank(alice);
         nft.transferFrom(alice, bob, ALICE);
 
@@ -176,7 +177,7 @@ contract TradeExecutorTest is Test {
         vm.prank(alice);
         vault.withdraw(address(usdg), 1);
 
-        // A posição continua e fecha para o mesmo cofre.
+        // The position goes on and closes into the same vault.
         _close(ALICE);
         vm.prank(bob);
         vault.withdraw(address(usdg), type(uint256).max);
@@ -198,7 +199,7 @@ contract TradeExecutorTest is Test {
         executor.wrapNative(ALICE);
     }
 
-    // ===== abrir =====
+    // ===== open =====
 
     function test_openTakesTheFeeAndPutsTheAssetInTheVault() public {
         vm.expectEmit(address(executor));
@@ -206,11 +207,11 @@ contract TradeExecutorTest is Test {
         _open(ALICE, 1_000e18);
 
         address vault = _vault(ALICE);
-        // 0,5% de 1000 = 5 de taxa; 995 trocados a 2 = 497,5.
+        // 0.5% of 1000 = 5 of fee; 995 swapped at 2 = 497.5.
         assertEq(usdg.balanceOf(vault), FUNDS - 1_000e18);
         assertEq(nvda.balanceOf(vault), 497.5e18);
         assertEq(executor.claimable(treasury, address(usdg)), 5e18);
-        // O executor guarda só a taxa.
+        // The executor holds only the fee.
         assertEq(usdg.balanceOf(address(executor)), 5e18);
         assertEq(nvda.balanceOf(address(executor)), 0);
 
@@ -257,7 +258,7 @@ contract TradeExecutorTest is Test {
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.MarketNotAllowed.selector, ALICE, address(pool)));
         _open(ALICE, 1_000e18);
 
-        // `anyMarket` libera sem precisar do mercado um a um.
+        // `anyMarket` allows it without listing the market one by one.
         vm.prank(alice);
         executor.setLimits(ALICE, 10_000e18, false, true);
         _open(ALICE, 1_000e18);
@@ -302,16 +303,17 @@ contract TradeExecutorTest is Test {
         _open(ALICE, 1_000e18);
     }
 
-    // ===== guarda de preço =====
+    // ===== price guard =====
 
     function test_entryAtAPriceFarFromTheAverageIsRefused() public {
-        // Preço médio 2, mas o swap executa a 2,3: o usuário receberia 13%
-        // menos ativo. É o cenário da operadora que moveu o pool antes.
+        // Average price 2, but the swap executes at 2.3: the user would receive
+        // 13% less asset. This is the case of an operator that moved the pool
+        // beforehand.
         _execPrice(2_300);
         vm.expectPartialRevert(TradeExecutor.PriceDeviation.selector);
         _open(ALICE, 1_000e18);
 
-        // Dentro da tolerância de 1% passa.
+        // Within the 1% tolerance it goes through.
         _execPrice(2_015);
         _open(ALICE, 1_000e18);
     }
@@ -323,18 +325,18 @@ contract TradeExecutorTest is Test {
         vm.expectPartialRevert(TradeExecutor.PriceDeviation.selector);
         _close(ALICE);
 
-        // Um preço MELHOR que a média nunca é barrado.
+        // A price BETTER than the average is never blocked.
         _execPrice(2_500);
         _close(ALICE);
     }
 
-    // ===== fechar e taxa =====
+    // ===== close and fee =====
 
     function test_closeTakesTheFeeOnProceedsAndReturnsTheRestToTheVault() public {
         _open(ALICE, 1_000e18);
         _price(3, TICK_3);
 
-        // 497,5 vendidos a 3 = 1492,5. Taxa de 0,5% = 7,4625.
+        // 497.5 sold at 3 = 1492.5. 0.5% fee = 7.4625.
         vm.expectEmit(address(executor));
         emit TradeExecutor.PositionClosed(ALICE, address(pool), 497.5e18, 1_492.5e18, 7.4625e18, 485.0375e18, DECISION);
         _close(ALICE);
@@ -355,11 +357,11 @@ contract TradeExecutorTest is Test {
     }
 
     function test_theFeeIsChargedAtALossToo() public {
-        // A taxa é de volume, não de lucro.
+        // The fee is on volume, not on profit.
         _open(ALICE, 1_000e18);
         _price(1, TICK_1);
         _close(ALICE);
-        // 497,5 a 1 = 497,5; taxa 2,4875.
+        // 497.5 at 1 = 497.5; fee 2.4875.
         assertEq(executor.claimable(treasury, address(usdg)), 5e18 + 2.4875e18);
     }
 
@@ -368,7 +370,7 @@ contract TradeExecutorTest is Test {
         vm.prank(operator);
         executor.openPositions(_one(ALICE), address(pool), _one(1_000e18), 0, FEE + 1, block.timestamp, DECISION);
 
-        // Num AMM parceiro a operadora passa zero.
+        // On a partner AMM the operator passes zero.
         vm.prank(operator);
         executor.openPositions(_one(ALICE), address(pool), _one(1_000e18), 0, 0, block.timestamp, DECISION);
         assertEq(executor.claimable(treasury, address(usdg)), 0);
@@ -417,7 +419,7 @@ contract TradeExecutorTest is Test {
         _close(ALICE);
     }
 
-    // ===== o dono mexeu no cofre =====
+    // ===== the owner touched the vault =====
 
     function test_closeSellsWhatIsLeftWhenTheOwnerWithdrewPart() public {
         _open(ALICE, 1_000e18);
@@ -427,7 +429,7 @@ contract TradeExecutorTest is Test {
 
         vm.recordLogs();
         _close(ALICE);
-        // Vendeu 400 a 2 = 800. Custo proporcional: 1000 × 400/497,5.
+        // Sold 400 at 2 = 800. Proportional cost: 1000 × 400/497.5.
         Vm.Log[] memory logs = vm.getRecordedLogs();
         (uint256 baseIn, uint256 quoteOut, uint256 fee, int256 pnl,) =
             abi.decode(logs[logs.length - 1].data, (uint256, uint256, uint256, int256, bytes32));
@@ -467,12 +469,12 @@ contract TradeExecutorTest is Test {
         vm.prank(alice);
         executor.dropPosition(ALICE, address(pool));
         assertEq(nvda.balanceOf(_vault(ALICE)), 497.5e18);
-        // Sem posição, nada a fechar.
+        // No position, nothing to close.
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NoPosition.selector, ALICE, address(pool)));
         _close(ALICE);
     }
 
-    // ===== lote (copy trade) =====
+    // ===== batch (copy trade) =====
 
     function _batch() internal pure returns (uint256[] memory ids, uint256[] memory amounts) {
         ids = new uint256[](3);
@@ -536,13 +538,14 @@ contract TradeExecutorTest is Test {
         vm.prank(operator);
         executor.openPositions(ids, address(pool), amounts, 0, FEE, block.timestamp, DECISION);
 
-        // Todo o ativo comprado foi para os cofres, nada ficou no executor.
+        // All the asset bought went to the vaults, nothing stayed in the
+        // executor.
         uint256 bought = nvda.balanceOf(_vault(ALICE)) + nvda.balanceOf(_vault(BOB)) + nvda.balanceOf(_vault(CAROL));
         uint256 entryFees = executor.claimable(treasury, address(usdg));
         assertEq(bought, (amounts[0] + amounts[1] + amounts[2] - entryFees) / 2);
         assertEq(nvda.balanceOf(address(executor)), 0);
 
-        // Fecha a um preço entre 1,99 e 2,01 (dentro da tolerância do TWAP).
+        // Closes at a price between 1.99 and 2.01 (within the TWAP tolerance).
         uint256 exit = bound(exitMilli, 1_990, 2_010);
         _execPrice(exit);
         vm.prank(operator);
@@ -551,7 +554,8 @@ contract TradeExecutorTest is Test {
         uint256 fees = executor.claimable(treasury, address(usdg));
         uint256 inVaults = usdg.balanceOf(_vault(ALICE)) + usdg.balanceOf(_vault(BOB)) + usdg.balanceOf(_vault(CAROL));
 
-        // O executor guarda exatamente as taxas, e nada se perdeu no caminho.
+        // The executor holds exactly the fees, and nothing was lost along the
+        // way.
         assertEq(usdg.balanceOf(address(executor)), fees);
         assertEq(
             inVaults + fees, 3 * FUNDS - (amounts[0] + amounts[1] + amounts[2]) + entryFees + (bought * exit) / 1000
@@ -559,14 +563,14 @@ contract TradeExecutorTest is Test {
         assertEq(nvda.balanceOf(address(executor)), 0);
     }
 
-    // ===== pausa automática por perda =====
+    // ===== automatic pause on loss =====
 
     function test_aTradeThatLosesAlmostEverythingPausesTheInstance() public {
         vm.prank(multisig);
         executor.setLossPause(5_000);
 
         _open(ALICE, 1_000e18);
-        // Preço médio e de execução despencam juntos: 0,2.
+        // Average and execution prices crash together: 0.2.
         pool.setTwapTick(baseIsToken0 ? int24(-16095) : int24(16095));
         _execPrice(200);
         _close(ALICE);
@@ -577,7 +581,7 @@ contract TradeExecutorTest is Test {
         _open(ALICE, 1_000e18);
     }
 
-    // ===== swap e administração =====
+    // ===== swap and administration =====
 
     function test_swapCallbackOnlyAnswersThePoolBeingSwapped() public {
         vm.expectRevert(TradeExecutor.BadCallback.selector);

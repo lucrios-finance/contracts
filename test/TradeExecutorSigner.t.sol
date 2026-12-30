@@ -8,7 +8,7 @@ import {BotInstanceNFT} from "../src/BotInstanceNFT.sol";
 import {TradeExecutor} from "../src/TradeExecutor.sol";
 import {Token, MockWETH, MockAggregator} from "./Mocks.sol";
 
-/// O assinante que o dono escolhe, no lugar da operadora.
+/// The signer the owner chooses, in place of the operator.
 contract TradeExecutorSignerTest is Test {
     BotInstanceNFT nft;
     TradeExecutor executor;
@@ -89,8 +89,8 @@ contract TradeExecutorSignerTest is Test {
         );
     }
 
-    /// Compra a 2 de cotação por ativo, assinando como `caller` e pedindo a
-    /// taxa `feeBps`; a rota é montada para a taxa `charged`.
+    /// Buys at 2 of quote per asset, signing as `caller` and asking for the fee
+    /// `feeBps`; the route is built for the fee `charged`.
     function _open(address caller, uint256[] memory ids, uint256 quoteIn, uint16 feeBps, uint16 charged) internal {
         uint256[] memory quoteIns = new uint256[](ids.length);
         for (uint256 i = 0; i < ids.length; i++) {
@@ -111,7 +111,8 @@ contract TradeExecutorSignerTest is Test {
         );
     }
 
-    /// Lê a posição antes do `expectRevert`, que vale para a chamada seguinte.
+    /// Reads the position before `expectRevert`, which applies to the next
+    /// call.
     function _operatorCannotClose(uint256 tokenId) internal {
         (uint256 base,) = executor.positions(tokenId, key);
         assertGt(base, 0);
@@ -126,7 +127,7 @@ contract TradeExecutorSignerTest is Test {
         executor.setSigner(ALICE, signer);
     }
 
-    // ===== delegar =====
+    // ===== delegate =====
 
     function test_ownerChoosesASignerAndCanRevokeIt() public {
         assertEq(executor.signerOf(ALICE), address(0));
@@ -162,13 +163,14 @@ contract TradeExecutorSignerTest is Test {
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
         _open(signer, _ids(ALICE), 1_000e18, FEE, FEE);
 
-        // Nem se a NFT voltar para quem delegou: a delegação é de quem era dono.
+        // If the NFT goes back to whoever delegated, the delegation applies
+        // again: it belongs to the one who was the owner.
         vm.prank(bob);
         nft.transferFrom(bob, alice, ALICE);
         assertEq(executor.signerOf(ALICE), signer);
     }
 
-    // ===== operar =====
+    // ===== trade =====
 
     function test_theSignerOpensAndClosesWithEverythingStayingInTheVault() public {
         _delegate();
@@ -185,7 +187,7 @@ contract TradeExecutorSignerTest is Test {
 
     function test_theSignerKeepsTheWholeFee() public {
         _delegate();
-        // Pede 0,01%; a taxa do assinante é fixa em 0,5%.
+        // Asks for 0.01%; the signer's fee is fixed at 0.5%.
         _open(signer, _ids(ALICE), 1_000e18, 1, FEE);
         assertEq(executor.claimable(signer, address(usdg)), 5e18);
 
@@ -227,17 +229,17 @@ contract TradeExecutorSignerTest is Test {
         assertEq(executor.claimable(signer, address(usdg)), 5e18);
     }
 
-    // ===== a operadora sai =====
+    // ===== the operator is out =====
 
     function test_theOperatorLosesAccessWhileThereIsASigner() public {
-        // Uma posição aberta pela operadora antes da escolha.
+        // A position the operator opened before the choice.
         _open(operator, _ids(ALICE), 1_000e18, 0, 0);
         _delegate();
 
         _operatorCannotClose(ALICE);
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
         _open(operator, _ids(ALICE), 1_000e18, 0, 0);
-        // Num lote, basta uma instância com assinante.
+        // In a batch, one instance with a signer is enough.
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
         _open(operator, _ids(BOB, ALICE), 1_000e18, 0, 0);
 
@@ -246,7 +248,7 @@ contract TradeExecutorSignerTest is Test {
         vm.prank(operator);
         executor.wrapNative(ALICE);
 
-        // A posição passa a ser de quem o dono escolheu.
+        // The position now belongs to whoever the owner chose.
         _close(signer, ALICE, 1_500e18, 0);
         assertEq(nvda.balanceOf(executor.vaultOf(ALICE)), 0);
     }
@@ -271,7 +273,7 @@ contract TradeExecutorSignerTest is Test {
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, BOB));
         _open(signer, _ids(BOB), 1_000e18, FEE, FEE);
 
-        // Num lote, basta uma instância que não o escolheu.
+        // In a batch, one instance that did not choose it is enough.
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, BOB));
         _open(signer, _ids(ALICE, BOB), 1_000e18, FEE, FEE);
     }

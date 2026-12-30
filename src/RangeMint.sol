@@ -8,20 +8,21 @@ import {InstanceVault} from "./InstanceVault.sol";
 import {IV3PositionAdapter} from "./V3PositionAdapters.sol";
 import {TradeExecutor} from "./TradeExecutor.sol";
 
-/// O depósito de uma faixa nova no gerenciador de posições.
+/// The deposit of a new range in the position manager.
 ///
-/// Biblioteca com função pública: é implantada à parte e o `TradeExecutor` a
-/// chama por `delegatecall`, para o código não contar no limite de 24 KB
-/// dele (EIP-170). Roda como o executor: é ele quem tira do cofre, aprova o
-/// gerenciador e devolve a sobra. Não guarda estado.
+/// A library with a public function: it is deployed separately and the
+/// `TradeExecutor` calls it by `delegatecall`, so its code does not count
+/// towards the executor's 24 KB limit (EIP-170). It runs as the executor, which
+/// takes the funds from the vault, approves the manager and returns the
+/// leftover. It keeps no state.
 library RangeMint {
     using SafeERC20 for IERC20;
 
-    /// Mesmos seletores dos erros do executor.
+    /// Same selectors as the executor's errors.
     error RangeNotInVault(uint256 nftId);
     error InvalidRange();
 
-    /// O que o gerenciador devolveu do `mint`.
+    /// What the manager returned from `mint`.
     struct Minted {
         uint256 nftId;
         uint128 liquidity;
@@ -29,8 +30,8 @@ library RangeMint {
         uint256 used1;
     }
 
-    /// Tira os valores do cofre, deposita no gerenciador com o cofre como
-    /// dono do NFT e devolve ao cofre o que não entrou.
+    /// Takes the amounts from the vault, deposits them in the manager with the
+    /// vault as the NFT owner and returns to the vault what did not go in.
     function mint(
         IV3PositionAdapter adapter,
         TradeExecutor.RangeOpen calldata p,
@@ -60,7 +61,7 @@ library RangeMint {
         );
         (bool ok, bytes memory result) = p.manager.call(data);
         if (!ok) {
-            // Repassa o motivo do gerenciador.
+            // Bubbles up the manager's reason.
             if (result.length == 0) revert InvalidRange();
             assembly ("memory-safe") {
                 revert(add(result, 32), mload(result))
@@ -75,8 +76,8 @@ library RangeMint {
         if (in1 > m.used1) IERC20(token1).safeTransfer(address(vault), in1 - m.used1);
     }
 
-    /// Tira do cofre e devolve o que de fato chegou (token com taxa na
-    /// transferência entrega menos).
+    /// Takes from the vault and returns what actually arrived (a token with a
+    /// transfer fee delivers less).
     function _take(InstanceVault vault, address token, uint256 amount) private returns (uint256 received) {
         uint256 before = IERC20(token).balanceOf(address(this));
         vault.transferOut(token, address(this), amount);

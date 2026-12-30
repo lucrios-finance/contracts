@@ -16,7 +16,7 @@ contract MockToken is ERC20 {
     }
 }
 
-/// Token que queima 1% em cada transferência.
+/// Token that burns 1% on each transfer.
 contract FeeToken is ERC20 {
     constructor() ERC20("Fee Token", "FEE") {}
 
@@ -46,10 +46,10 @@ contract MockGuard is ITransferGuard {
     }
 }
 
-/// Recusa receber ETH.
+/// Refuses to receive ETH.
 contract Rejector {}
 
-/// Ao receber o troco do mint, tenta mintar de novo dentro da mesma chamada.
+/// On receiving the mint's change, tries to mint again within the same call.
 contract ReentrantMinter {
     BotInstanceNFT public immutable nft;
     bool private attacking;
@@ -166,7 +166,7 @@ contract BotInstanceNFTTest is Test {
         vm.prank(alice);
         nft.mint(address(0));
 
-        // Nova rodada: teto maior e preço novo.
+        // New round: higher cap and new price.
         vm.startPrank(owner);
         nft.setMaxSupply(CAP + 100);
         nft.setPaymentToken(ETH, true, 0.2 ether);
@@ -199,14 +199,14 @@ contract BotInstanceNFTTest is Test {
         ReentrantMinter attacker = new ReentrantMinter(nft);
         vm.deal(address(attacker), 10 ether);
 
-        // O troco dispara a reentrada; a trava derruba a chamada interna, o
-        // envio do troco falha e a transação inteira reverte.
+        // The change triggers the reentrancy; the guard reverts the inner call,
+        // sending the change fails and the whole transaction reverts.
         vm.expectRevert(BotInstanceNFT.EthTransferFailed.selector);
         attacker.attack{value: PRICE + 2 ether}();
         assertEq(nft.totalMinted(), 0);
     }
 
-    // ===== tokens de pagamento =====
+    // ===== payment tokens =====
 
     function test_mintWithAnAcceptedToken() public {
         vm.prank(owner);
@@ -238,7 +238,7 @@ contract BotInstanceNFTTest is Test {
         vm.expectRevert(abi.encodeWithSelector(BotInstanceNFT.TokenNotAccepted.selector, address(usd)));
         nft.topUpWithToken(1, address(usd), 10e18, address(0));
 
-        // ETH não entra pelo caminho de token.
+        // ETH does not come in through the token path.
         vm.expectRevert(abi.encodeWithSelector(BotInstanceNFT.TokenNotAccepted.selector, ETH));
         nft.mintWithToken(ETH, address(0));
         vm.stopPrank();
@@ -254,7 +254,8 @@ contract BotInstanceNFTTest is Test {
         nft.mint{value: PRICE}(address(0));
         fee.approve(address(nft), 100e18);
 
-        // Pede 100, chegam 99: é o que o evento e o saldo registram.
+        // Asks for 100, 99 arrive: that is what the event and the balance
+        // record.
         vm.expectEmit();
         emit ToppedUp(1, alice, address(0), address(fee), 99e18);
         nft.topUpWithToken(1, address(fee), 100e18, address(0));
@@ -264,7 +265,7 @@ contract BotInstanceNFTTest is Test {
         assertEq(fee.balanceOf(address(nft)), 99e18);
     }
 
-    // ===== recarga =====
+    // ===== top-up =====
 
     function test_topUpEmitsWhatTheBackendCreditsAndAnyoneCanPay() public {
         vm.prank(alice);
@@ -291,16 +292,16 @@ contract BotInstanceNFTTest is Test {
         nft.topUp{value: 1 ether}(2, address(0));
     }
 
-    // ===== parceiro =====
+    // ===== partner =====
 
     function test_partnerShareIsPaidOnlyToAllowlistedAddresses() public {
-        // Sem fatia configurada, o endereço passado não recebe nada.
+        // Without a configured share, the address passed receives nothing.
         vm.prank(alice);
         nft.mint{value: PRICE}(alice);
         assertEq(nft.claimable(alice, ETH), 0);
         assertEq(nft.claimable(treasury, ETH), PRICE);
 
-        // Parceiro com 10% do mint e 20% das recargas.
+        // Partner with 10% of the mint and 20% of the top-ups.
         vm.prank(owner);
         nft.setPartnerShares(partner, 1_000, 2_000);
 
@@ -347,29 +348,29 @@ contract BotInstanceNFTTest is Test {
         assertEq(toPartner + toTreasury + operator.balance, amount);
         assertEq(toPartner, (uint256(amount) * shareBps) / 10_000);
         assertLe(operator.balance, floatTarget);
-        // O contrato guarda exatamente o que ainda pode ser sacado.
+        // The contract holds exactly what can still be withdrawn.
         assertEq(address(nft).balance, toPartner + toTreasury);
     }
 
-    // ===== caixa de gas =====
+    // ===== gas float =====
 
     function test_gasFloatIsToppedUpToTheTargetAndNoFurther() public {
         vm.prank(owner);
         nft.setOperator(operator, 0.1 ether);
 
-        // Primeiro mint (0,08): vai todo para a operadora.
+        // First mint (0.08): all of it goes to the operator.
         vm.prank(alice);
         nft.mint{value: PRICE}(address(0));
         assertEq(operator.balance, PRICE);
         assertEq(nft.claimable(treasury, ETH), 0);
 
-        // Segundo: completa os 0,02 que faltam; o resto é da tesouraria.
+        // Second: fills the missing 0.02; the rest is the treasury's.
         vm.prank(alice);
         nft.mint{value: PRICE}(address(0));
         assertEq(operator.balance, 0.1 ether);
         assertEq(nft.claimable(treasury, ETH), PRICE - 0.02 ether);
 
-        // Caixa cheio: nada mais vai para a operadora.
+        // Float full: nothing else goes to the operator.
         vm.prank(alice);
         nft.topUp{value: 1 ether}(1, address(0));
         assertEq(operator.balance, 0.1 ether);
@@ -403,7 +404,7 @@ contract BotInstanceNFTTest is Test {
         assertEq(nft.claimable(treasury, ETH), PRICE);
     }
 
-    // ===== saque =====
+    // ===== withdrawal =====
 
     function test_withdrawRevertsWithNothingToClaim() public {
         vm.expectRevert(BotInstanceNFT.NothingToWithdraw.selector);
@@ -426,7 +427,7 @@ contract BotInstanceNFTTest is Test {
         assertEq(nft.claimable(newTreasury, ETH), PRICE);
     }
 
-    // ===== administração =====
+    // ===== administration =====
 
     function test_onlyTheOwnerAdministers() public {
         bytes memory unauthorized = abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice);
@@ -458,14 +459,14 @@ contract BotInstanceNFTTest is Test {
         assertEq(nft.owner(), alice);
     }
 
-    // ===== trava de transferência =====
+    // ===== transfer lock =====
 
     function test_lockedInstanceCannotBeTransferredButCanStillBeToppedUp() public {
         MockGuard guard = new MockGuard();
         vm.prank(owner);
         nft.setTransferGuard(guard);
 
-        // O mint não consulta a trava.
+        // The mint does not consult the lock.
         guard.setLocked(1, true);
         vm.prank(alice);
         nft.mint{value: PRICE}(address(0));
@@ -483,7 +484,7 @@ contract BotInstanceNFTTest is Test {
         assertEq(nft.ownerOf(1), bob);
     }
 
-    // ===== mint pelo minter =====
+    // ===== mint by the minter =====
 
     function test_minterMintsAChosenIdForFree() public {
         address minter = makeAddr("minter");
@@ -495,7 +496,7 @@ contract BotInstanceNFTTest is Test {
         vm.prank(minter);
         nft.mintTo(alice, 900_000);
         assertEq(nft.ownerOf(900_000), alice);
-        // Não conta na rodada de venda.
+        // It does not count towards the sale round.
         assertEq(nft.totalMinted(), 0);
 
         vm.expectRevert(abi.encodeWithSelector(BotInstanceNFT.TokenIdTaken.selector, 900_000));
@@ -506,7 +507,7 @@ contract BotInstanceNFTTest is Test {
         vm.prank(minter);
         nft.mintTo(bob, 0);
 
-        // O multisig também cunha.
+        // The contract owner mints too.
         vm.prank(owner);
         nft.mintTo(bob, 7);
         assertEq(nft.ownerOf(7), bob);
@@ -534,17 +535,18 @@ contract BotInstanceNFTTest is Test {
         assertEq(nft.ownerOf(3), alice);
     }
 
-    // ===== preço em dólar =====
+    // ===== dollar pricing =====
 
-    uint256 constant USD_PRICE = 100e6; // 100 USDG (6 casas)
+    uint256 constant USD_PRICE = 100e6; // 100 USDG (6 decimals)
     uint32 constant WINDOW = 30 minutes;
 
-    /// Pool WETH/USD com o ETH a ~3.000 dólares: o tick depende de qual
-    /// token ficou como token0.
+    /// WETH/USD pool with ETH at ~3,000 dollars: the tick depends on which
+    /// token ended up as token0.
     function _usdPool() internal returns (MockPool pool, MockWETH weth) {
         weth = new MockWETH();
         pool = new MockPool(address(usd), address(weth));
-        // 1 unidade de USD (1e-6) em wei: 1e18 / 3000 / 1e6 ≈ 3,33e8 → tick ≈ 196.250.
+        // 1 unit of USD (1e-6) in wei: 1e18 / 3000 / 1e6 ≈ 3.33e8 → tick ≈
+        // 196,250.
         pool.setTwapTick(pool.token0() == address(usd) ? int24(196_250) : int24(-196_250));
     }
 
@@ -571,7 +573,7 @@ contract BotInstanceNFTTest is Test {
 
         uint256 price = nft.ethMintPrice();
         assertEq(price, TwapPrice.quoteAtTick(pool.twapTick(), address(usd), address(weth), USD_PRICE));
-        // 100 dólares a ~3.000 por ETH.
+        // 100 dollars at ~3,000 per ETH.
         assertApproxEqRel(price, uint256(1 ether) / 30, 0.01e18);
 
         vm.expectEmit();
@@ -589,7 +591,7 @@ contract BotInstanceNFTTest is Test {
         nft.setUsdPricing(_pricing(pool, weth, 0.01 ether, 0.1 ether));
         uint256 price = nft.ethMintPrice();
 
-        // O preço fixo antigo não vale mais.
+        // The old fixed price no longer applies.
         vm.expectRevert(abi.encodeWithSelector(BotInstanceNFT.WrongPayment.selector, price, price - 1));
         vm.prank(alice);
         nft.mint{value: price - 1}(address(0));
@@ -601,7 +603,7 @@ contract BotInstanceNFTTest is Test {
         nft.setUsdPricing(_pricing(pool, weth, 0.001 ether, 1 ether));
         uint256 before = nft.ethMintPrice();
 
-        // ETH cai pela metade (~6.931 ticks): o mint custa o dobro em ETH.
+        // ETH halves (~6,931 ticks): the mint costs twice as much ETH.
         int24 tick = pool.twapTick();
         pool.setTwapTick(tick > 0 ? tick + 6_931 : tick - 6_931);
         assertApproxEqRel(nft.ethMintPrice(), before * 2, 0.001e18);
@@ -648,24 +650,24 @@ contract BotInstanceNFTTest is Test {
         BotInstanceNFT.UsdPricing memory p;
 
         vm.startPrank(owner);
-        // Pool de outro par.
+        // Pool of another pair.
         p = _pricing(pool, other, 0.01 ether, 0.1 ether);
         vm.expectRevert(BotInstanceNFT.InvalidUsdPricing.selector);
         nft.setUsdPricing(p);
 
-        // Janela curta demais.
+        // Window too short.
         p = _pricing(pool, weth, 0.01 ether, 0.1 ether);
         p.window = 60;
         vm.expectRevert(BotInstanceNFT.InvalidUsdPricing.selector);
         nft.setUsdPricing(p);
 
-        // Preço zero.
+        // Zero price.
         p = _pricing(pool, weth, 0.01 ether, 0.1 ether);
         p.usdPrice = 0;
         vm.expectRevert(BotInstanceNFT.InvalidUsdPricing.selector);
         nft.setUsdPricing(p);
 
-        // Sem piso, ou piso acima do teto.
+        // No floor, or a floor above the cap.
         p = _pricing(pool, weth, 0, 0.1 ether);
         vm.expectRevert(BotInstanceNFT.InvalidUsdPricing.selector);
         nft.setUsdPricing(p);

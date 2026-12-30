@@ -20,111 +20,114 @@ interface IWETH {
     function deposit() external payable;
 }
 
-/// Executa os trades das instâncias.
+/// Executes the trades of the instances.
 ///
-/// Modelo de custódia: cada instância (NFT) tem um cofre (`InstanceVault`)
-/// com o que é dela. Para abrir, este contrato tira a cotação do cofre, troca
-/// e põe o ativo no cofre; para fechar, o inverso. A faixa de liquidez (ordem
-/// limite, LP) nasce com o cofre como dono do NFT. Entre uma chamada e outra
-/// este contrato só guarda as taxas ainda não sacadas. O dono do NFT saca do
-/// cofre a qualquer momento, sem passar por aqui.
+/// Custody model: each instance (NFT) has a vault (`InstanceVault`) holding
+/// what belongs to it. To open, this contract takes the quote token from the
+/// vault, swaps it and puts the asset in the vault; to close, the reverse. A
+/// liquidity range (limit order, LP) is minted with the vault as the owner of
+/// its NFT. Between calls this contract holds only fees not yet withdrawn. The
+/// NFT owner withdraws from the vault at any time, without going through here.
 ///
-/// Quem inicia os trades de uma instância é a carteira operadora (o assinador
-/// do backend) ou, no lugar dela, o assinante que o dono escolheu
-/// (`setSigner`). Quem assina decide; este contrato limita e registra. O que
-/// uma chave comprometida consegue fazer é limitado aqui, não no backend:
-///  - o resultado de um trade só vai para o cofre da instância;
-///  - só mercados liberados pelo dono (um a um, ou todos com `anyMarket`);
-///  - valor por trade limitado pelo dono, que também pode pausar;
-///  - no pool direto, preço executado preso ao preço médio do pool (TWAP);
-///  - no agregador, aprovação exata a destinos aprovados pelo multisig e
-///    medição do que voltou, com o preço médio de um pool de referência
-///    quando o par tem um;
-///  - faixas de liquidez só em pools da factory cadastrada para o
-///    gerenciador, com o cofre como dono do NFT;
-///  - taxa nunca acima de `volumeFeeBps`, que o multisig limita a
-///    `MAX_VOLUME_FEE_BPS`;
-///  - um trade que perde mais que `lossPauseBps` do custo pausa a instância.
+/// The trades of an instance are started by the operator wallet (the backend
+/// signer) or, instead of it, by the signer the owner chose (`setSigner`).
+/// Whoever signs decides; this contract limits and records. What a compromised
+/// key can do is limited here, not in the backend:
+///  - the result of a trade only goes to the vault of the instance;
+///  - only markets the owner allowed (one by one, or all with `anyMarket`);
+///  - the amount per trade is capped by the owner, who can also pause;
+///  - on a direct pool, the executed price is bound to the pool's average price
+///    (TWAP);
+///  - through the aggregator, exact approval to targets the contract owner
+///    approved and a measure of what came back, checked against the average
+///    price of a reference pool when the pair has one;
+///  - liquidity ranges only in pools of the factory registered for the position
+///    manager, with the vault as the owner of the NFT;
+///  - the operator's fee is never above `volumeFeeBps`, which is capped at
+///    `MAX_VOLUME_FEE_BPS`; a signer's fee is fixed;
+///  - a trade that loses more than `lossPauseBps` of its cost pauses the
+///    instance.
 ///
-/// Cada trade emite um evento com o `decision` que a operadora informou: o
-/// hash do registro da decisão do agente, publicado fora da chain. É o que
-/// liga o que o agente decidiu ao que foi executado.
+/// Each trade emits an event with the `decision` passed by whoever signed it:
+/// the hash of the decision record, published off-chain. It links what was
+/// decided to what was executed.
 ///
-/// Não é atualizável: um contrato que move os fundos dos cofres não deve
-/// poder mudar de código. Versão nova = contrato novo e cofres novos.
+/// Not upgradeable: a contract that moves the funds of the vaults must not be
+/// able to change its code. A new version means a new contract and new vaults.
 contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback {
     using SafeERC20 for IERC20;
 
     uint256 public constant BPS = 10_000;
-    /// Teto da taxa de volume: 1%.
+    /// Cap of the volume fee: 1%.
     uint16 public constant MAX_VOLUME_FEE_BPS = 100;
     uint256 public constant MAX_DEVIATION_BPS = 1_000;
-    /// Taxa de um assinante, por trade: 0,5%. Fixa no código, para não mudar
-    /// depois que o dono o escolheu.
+    /// Fee of a signer, per trade: 0.5%. Fixed in the code, so it cannot change
+    /// after the owner chose them.
     uint16 private constant SIGNER_FEE_BPS = 50;
 
     struct Market {
         address base;
         address quote;
         bool enabled;
-        /// Janela do preço médio, em segundos.
+        /// Window of the average price, in seconds.
         uint32 twapWindow;
-        /// Quanto o preço executado pode ser pior que o preço médio. Precisa
-        /// cobrir a taxa do pool e o impacto de preço de uma ordem normal.
+        /// How much worse than the average price the executed price may be. It
+        /// has to cover the pool fee and the price impact of a normal order.
         uint16 maxDeviationBps;
     }
 
-    /// Limites definidos pelo dono da instância. Nascem zerados: uma
-    /// instância não opera até o dono dizer quanto pode ir em cada trade.
+    /// Limits set by the instance owner. They start at zero: an instance does
+    /// not trade until the owner says how much may go into each trade.
     struct Limits {
         uint256 maxPerTrade;
         bool paused;
-        /// Libera todos os mercados: os pools cadastrados e qualquer par cuja
-        /// cotação o multisig aceita. É o que as habilidades que caçam pools
-        /// novos precisam, já que o pool não existe quando o dono configura.
+        /// Allows every market: the registered pools and any pair whose quote
+        /// token the contract owner accepts. Skills that hunt for new pools
+        /// need it, since the pool does not exist when the owner configures the
+        /// instance.
         bool anyMarket;
     }
 
     struct Position {
-        /// Ativo comprado, no cofre.
+        /// Asset bought, held in the vault.
         uint256 base;
-        /// Cotação gasta para comprar, com a taxa.
+        /// Quote spent on the purchase, fee included.
         uint256 cost;
     }
 
-    /// Um par negociado pelo agregador. A chave dele (ver `pairKey`) ocupa o
-    /// lugar do endereço do pool nos mapas de posição e de mercados liberados.
+    /// A pair traded through the aggregator. Its key (see `pairKey`) takes the
+    /// place of the pool address in the maps of positions and allowed markets.
     struct Pair {
         address base;
         address quote;
     }
 
-    /// A rota de um swap pelo agregador: o contrato a chamar e o calldata,
-    /// montados fora da chain.
+    /// The route of a swap through the aggregator: the contract to call and the
+    /// calldata, built off-chain.
     struct Route {
         address target;
         bytes data;
     }
 
-    /// Um gerenciador de posições (NFT) de um fork do Uniswap V3.
+    /// A position manager (NFT) of a Uniswap V3 fork.
     struct PositionVenue {
-        /// De onde os pools desse gerenciador vêm.
+        /// Where the pools of this manager come from.
         address factory;
-        /// Como montar as chamadas desse fork.
+        /// How to build the calls of this fork.
         IV3PositionAdapter adapter;
-        /// Desabilitar impede faixas novas; as abertas continuam saindo.
+        /// Disabling blocks new ranges; open ones can still exit.
         bool enabled;
-        /// Faixas aqui não pagam taxa (parceria com o AMM).
+        /// Ranges here pay no fee (partnership with the AMM).
         bool feeExempt;
-        /// Janela do preço médio, em segundos. 0 = sem trava de preço, só
-        /// para AMM cujos pools não guardam histórico.
+        /// Window of the average price, in seconds. 0 = no price guard, only
+        /// for AMMs whose pools keep no history.
         uint32 twapWindow;
-        /// Quantos ticks o preço atual pode estar longe do médio para abrir
-        /// ou fechar uma faixa (100 ticks ≈ 1%).
+        /// How many ticks the current price may be away from the average to
+        /// open or close a range (100 ticks ≈ 1%).
         uint24 maxTickDeviation;
     }
 
-    /// Uma faixa aberta, cujo NFT está no cofre.
+    /// An open range, whose NFT is in the vault.
     struct Range {
         address manager;
         address pool;
@@ -133,12 +136,13 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         uint128 liquidity;
     }
 
-    /// Os parâmetros de uma faixa nova.
+    /// The parameters of a new range.
     struct RangeOpen {
         uint256 tokenId;
         address manager;
         address pool;
-        /// Qual dos dois tokens do pool é a cotação (a taxa é contada nele).
+        /// Which of the pool's two tokens is the quote (the fee is counted in
+        /// it).
         address quote;
         int24 tickLower;
         int24 tickUpper;
@@ -151,25 +155,26 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         bytes32 decision;
     }
 
-    /// Uma troca dentro do cofre, sem posição: equilibrar os dois lados de
-    /// uma posição de liquidez, converter uma cotação na outra (WETH e USDG)
-    /// e vender o que uma faixa trouxe (stop, cancelamento). O par é o de um
-    /// pool de um gerenciador cadastrado, e o preço médio dele limita a troca.
+    /// A swap inside the vault, without a position: balancing the two sides of
+    /// a liquidity position, converting one quote token into the other (WETH
+    /// and USDG) and selling what a range brought in (stop, cancellation). The
+    /// pair is that of a pool of a registered manager, whose average price
+    /// limits the swap.
     struct VaultSwap {
         uint256 tokenId;
         address manager;
         address pool;
-        /// Um dos dois tokens do pool; a saída é o outro.
+        /// One of the pool's two tokens; the output is the other one.
         address tokenIn;
         uint256 amountIn;
-        /// Mínimo da saída, antes da taxa.
+        /// Minimum output, before the fee.
         uint256 minOut;
         uint16 feeBps;
         uint256 deadline;
         bytes32 decision;
     }
 
-    /// Os parâmetros do fechamento de uma faixa.
+    /// The parameters for closing a range.
     struct RangeClose {
         uint256 tokenId;
         uint256 nftId;
@@ -186,15 +191,16 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
 
     address public operator;
     address public treasury;
-    /// Quanto uma troca no cofre pode sair pior que o preço médio do pool,
-    /// em pontos-base. Cobre a taxa do pool (na Ramses, até perto de 2%) e o
-    /// impacto de preço.
+    /// How much worse than the pool's average price a swap in the vault may be,
+    /// in basis points. It covers the pool fee (on Ramses, up to nearly 2%) and
+    /// the price impact.
     uint16 public vaultSwapDeviationBps = 300;
-    /// Taxa máxima por trade, sobre a cotação que entra ou sai. A operadora
-    /// informa a de cada trade (zero nos AMMs parceiros), nunca acima desta.
+    /// Maximum fee per trade, on the quote that goes in or comes out. The
+    /// operator passes the fee of each trade (zero on partner AMMs), never
+    /// above this one.
     uint16 public volumeFeeBps;
-    /// Perda num único trade, em pontos-base do custo, a partir da qual a
-    /// instância é pausada sozinha. 0 = desligado.
+    /// Loss in a single trade, in basis points of its cost, above which the
+    /// instance is paused automatically. 0 = off.
     uint16 public lossPauseBps;
 
     mapping(address pool => Market) public markets;
@@ -202,12 +208,12 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
     mapping(uint256 tokenId => mapping(address market => bool)) public marketAllowed;
     mapping(uint256 tokenId => mapping(address market => Position)) public positions;
     mapping(uint256 tokenId => mapping(uint256 nftId => Range)) public ranges;
-    /// Instâncias que não pagam taxa (as da casa, as da whitelist).
+    /// Instances that do not pay the operator's fee (house bots, whitelist).
     mapping(uint256 tokenId => bool) public feeExempt;
 
-    /// Um assinante escolhido pelo dono da instância, além da operadora. A
-    /// delegação guarda quem delegou e só vale enquanto ele for o dono: quem
-    /// compra a NFT não herda o assinante do vendedor.
+    /// A signer chosen by the instance owner, in place of the operator. The
+    /// delegation keeps who made it and is only valid while they own the NFT: a
+    /// buyer does not inherit the seller's signer.
     struct Delegation {
         address owner;
         address signer;
@@ -215,21 +221,21 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
 
     mapping(uint256 tokenId => Delegation) private _delegations;
 
-    /// Taxas acumuladas e ainda não sacadas, por beneficiário e por token.
+    /// Fees accrued and not yet withdrawn, by beneficiary and token.
     mapping(address account => mapping(address token => uint256)) public claimable;
 
-    /// Contratos de roteamento que podem receber a entrada de um swap.
+    /// Routing contracts that may receive the input of a swap.
     mapping(address target => bool) public aggregators;
-    /// Tokens aceitos como cotação no agregador e nas faixas.
+    /// Tokens accepted as quote in the aggregator and in ranges.
     mapping(address token => bool) public quoteTokens;
-    /// Par de cada chave já usada.
+    /// The pair of each key already used.
     mapping(address key => Pair) public pairs;
-    /// Pool cadastrado cujo preço médio também limita os swaps do par pelo
-    /// agregador. `address(0)` = par sem referência de preço.
+    /// Registered pool whose average price also limits the pair's swaps through
+    /// the aggregator. `address(0)` = pair with no price reference.
     mapping(address key => address) public referencePool;
     mapping(address manager => PositionVenue) public positionVenues;
 
-    /// Pool com swap em andamento; só ele pode chamar o callback.
+    /// Pool with a swap in progress; only it may call the callback.
     address private _activePool;
 
     event VaultCreated(uint256 indexed tokenId, address vault);
@@ -368,16 +374,16 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         emit VolumeFeeSet(volumeFeeBps_);
     }
 
-    // ===== cofres =====
+    // ===== vaults =====
 
-    /// O endereço do cofre de uma instância, exista ele ou não. Dá para
-    /// depositar nele antes de ele ser criado.
+    /// The address of an instance's vault, whether it exists or not. Funds can
+    /// be deposited there before it is created.
     function vaultOf(uint256 tokenId) public view returns (address) {
         return Clones.predictDeterministicAddress(vaultImplementation, bytes32(tokenId));
     }
 
-    /// Cria o cofre. Qualquer um pode chamar; o executor também cria no
-    /// primeiro trade.
+    /// Creates the vault. Anyone can call it; the executor also creates it on
+    /// the first trade.
     function createVault(uint256 tokenId) external returns (address) {
         return address(_vault(tokenId));
     }
@@ -391,8 +397,8 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         }
     }
 
-    /// Embrulha o ETH do cofre em WETH, para a instância poder operar com
-    /// ele. Depositar ETH puro no cofre é o caminho mais simples para o dono.
+    /// Wraps the ETH in the vault into WETH, so the instance can trade with it.
+    /// Depositing plain ETH in the vault is the simplest path for the owner.
     function wrapNative(uint256 tokenId) external nonReentrant {
         _feeFor(tokenId, 0);
         InstanceVault vault = _vault(tokenId);
@@ -402,7 +408,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         emit Wrapped(tokenId, amount);
     }
 
-    // ===== dono da instância =====
+    // ===== instance owner =====
 
     function setLimits(uint256 tokenId, uint256 maxPerTrade, bool paused, bool anyMarket)
         external
@@ -417,34 +423,33 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         emit MarketAllowedSet(tokenId, market, allowed);
     }
 
-    /// Escolhe quem opera esta instância no lugar da operadora: abrir e fechar
-    /// posições e faixas e embrulhar ETH, com as mesmas travas dela (limites,
-    /// mercados liberados, agregadores, preço médio). A operadora perde o
-    /// acesso, inclusive às posições que abriu. A taxa do assinante é dele.
-    /// `address(0)` devolve a instância à operadora.
+    /// Chooses who trades this instance in place of the operator: opening and
+    /// closing positions and ranges and wrapping ETH, under the same guards
+    /// (limits, allowed markets, aggregators, average price). The operator
+    /// loses access, including to the positions it opened. The signer's fee is
+    /// theirs. `address(0)` hands the instance back to the operator.
     ///
-    /// O assinante ganha a cada trade, e o teto por trade não limita quantos
-    /// ele faz: apontar para alguém de confiança ou para um contrato que
-    /// limite o total.
+    /// The signer earns on every trade, and the cap per trade does not limit
+    /// how many they make: point it at someone you trust, or at a contract that
+    /// limits the total.
     function setSigner(uint256 tokenId, address signer) external onlyInstanceOwner(tokenId) {
         _delegations[tokenId] = Delegation({owner: msg.sender, signer: signer});
         emit SignerSet(tokenId, msg.sender, signer);
     }
 
-    /// O assinante em vigor; `address(0)` se não há, ou se a NFT mudou de
-    /// dono depois da delegação.
+    /// The signer in force; `address(0)` if there is none, or if the NFT
+    /// changed owners after the delegation.
     function signerOf(uint256 tokenId) public view returns (address) {
         Delegation memory delegation = _delegations[tokenId];
         if (delegation.signer == address(0) || nft.ownerOf(tokenId) != delegation.owner) return address(0);
         return delegation.signer;
     }
 
-    /// Esquece uma posição sem vender: o ativo continua no cofre, e o dono
-    /// passa a cuidar dele. Não gera taxa.
+    /// Drops the record of a position without selling: the asset stays in the
+    /// vault and the owner takes care of it. No fee.
     ///
-    /// O dono pode chamar sempre. A operadora só quando o ativo não está mais
-    /// no cofre (o dono sacou) — do contrário ela poderia esquecer posições
-    /// para o protocolo não cobrar a saída.
+    /// The owner can always call it. The operator only when the asset is no
+    /// longer in the vault (the owner withdrew it).
     function dropPosition(uint256 tokenId, address market) external {
         Position memory position = positions[tokenId][market];
         if (position.base == 0) revert NoPosition(tokenId, market);
@@ -456,8 +461,9 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         emit PositionDropped(tokenId, market, position.base, position.cost);
     }
 
-    /// Esquece uma faixa. O dono pode sempre (e saca o NFT do cofre para
-    /// cuidar dela); a operadora só quando o NFT não está mais no cofre.
+    /// Drops the record of a range. The owner always can (and withdraws the NFT
+    /// from the vault to manage it); the operator only when the NFT is no
+    /// longer in the vault.
     function dropRange(uint256 tokenId, uint256 nftId) external {
         Range memory range = ranges[tokenId][nftId];
         if (range.manager == address(0)) revert NoRange(tokenId, nftId);
@@ -477,10 +483,10 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         }
     }
 
-    // ===== operadora: abrir =====
+    // ===== trading: open =====
 
-    /// Um swap em lote: o que entrou e o que saiu, a dividir entre as
-    /// instâncias na proporção do que cada uma pôs.
+    /// A batched swap: what went in and what came out, to be split among the
+    /// instances in proportion to what each one put in.
     struct Batch {
         address market;
         address tokenIn;
@@ -491,19 +497,20 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         bytes32 decision;
     }
 
-    /// O que cada instância pôs num lote.
+    /// What each instance put into a batch.
     struct Shares {
         InstanceVault[] vaults;
-        /// Abrir: cotação tirada do cofre, com a taxa. Fechar: ativo vendido.
+        /// Opening: quote taken from the vault, fee included. Closing: asset
+        /// sold.
         uint256[] gross;
-        /// Abrir: a taxa de cada uma. Fechar: não usado.
+        /// Opening: the fee of each one. Closing: unused.
         uint256[] fees;
     }
 
-    /// Abre posição para uma ou mais instâncias no mesmo swap, direto num
-    /// pool cadastrado. Com várias, é o copy trade: todos entram ao mesmo
-    /// preço médio, e o ativo comprado é dividido na proporção do que cada um
-    /// pôs (já sem a taxa).
+    /// Opens a position for one or more instances in the same swap, directly on
+    /// a registered pool. With several it is a copy trade: they all enter at
+    /// the same average price, and the asset bought is split in proportion to
+    /// what each one put in (net of the fee).
     function openPositions(
         uint256[] calldata tokenIds,
         address pool,
@@ -524,8 +531,8 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         _recordPositions(tokenIds, shares, batch);
     }
 
-    /// Abre posição trocando pelo agregador. Mesmas travas de entrada do pool
-    /// direto; a diferença é de onde vem o preço.
+    /// Opens a position by swapping through the aggregator. Same entry guards
+    /// as the direct pool; the difference is where the price comes from.
     function openViaAggregator(
         uint256[] calldata tokenIds,
         Pair calldata pair,
@@ -547,21 +554,22 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         _recordPositions(tokenIds, shares, batch);
     }
 
-    /// Quem pode operar estas instâncias e com que taxa: ver a versão de uma
-    /// instância só.
+    /// Who may trade these instances and at what fee: see the version for a
+    /// single instance.
     function _feeFor(uint256[] calldata tokenIds, uint16 feeBps) private view returns (uint16 charged) {
         for (uint256 i = 0; i < tokenIds.length; i++) {
             charged = _feeFor(tokenIds[i], feeBps);
         }
     }
 
-    /// Uma instância tem um operador por vez: o assinante que o dono escolheu
-    /// ou, sem escolha, a operadora da Lucrios. Com assinante, a operadora não
-    /// abre nem fecha nada.
+    /// An instance has one party trading it at a time: the signer its owner
+    /// chose or, without one, the Lucrios operator. With a signer, the operator
+    /// neither opens nor closes anything.
     ///
-    /// A operadora informa a taxa de cada trade (zero nos AMMs parceiros), até
-    /// `volumeFeeBps`. A do assinante é fixa e fica com ele; pedir zero é
-    /// abrir mão dela, que é o caso do dono operando a própria instância.
+    /// The operator passes the fee of each trade (zero on partner AMMs), up to
+    /// `volumeFeeBps`. The signer's is fixed and is theirs to keep; asking for
+    /// zero gives it up, which is the case of an owner trading their own
+    /// instance.
     function _feeFor(uint256 tokenId, uint16 feeBps) private view returns (uint16) {
         address active = signerOf(tokenId);
         if (active == address(0)) active = operator;
@@ -577,8 +585,8 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         if (otherCount != count) revert LengthMismatch();
     }
 
-    /// Confere os limites de cada instância, tira a cotação do cofre e separa
-    /// a taxa. `batch.amountIn` sai com o total a trocar.
+    /// Checks the limits of each instance, takes the quote from the vault and
+    /// sets the fee aside. `batch.amountIn` ends up with the total to swap.
     function _takeQuotes(uint256[] calldata tokenIds, uint256[] calldata quoteIns, Batch memory batch)
         private
         returns (Shares memory shares)
@@ -600,17 +608,19 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         }
     }
 
-    /// Divide o ativo comprado, põe cada parte no cofre e registra a posição.
+    /// Splits the asset bought, puts each share in its vault and records the
+    /// position.
     function _recordPositions(uint256[] calldata tokenIds, Shares memory shares, Batch memory batch) private {
         uint256 count = tokenIds.length;
         uint256 distributed;
         for (uint256 i = 0; i < count; i++) {
-            // O último fica com o resto do arredondamento.
+            // The last one takes the rounding remainder.
             uint256 share = i == count - 1
                 ? batch.amountOut - distributed
                 : FullMath.mulDiv(batch.amountOut, shares.gross[i] - shares.fees[i], batch.amountIn);
             distributed += share;
-            // Posição com zero de ativo não é posição: não daria para fechar.
+            // A position with zero asset is not a position: it could not be
+            // closed.
             if (share == 0) revert ZeroAmount();
 
             uint256 tokenId = tokenIds[i];
@@ -628,14 +638,16 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         if (quoteIn > limit.maxPerTrade) revert OverTradeLimit(tokenId, quoteIn, limit.maxPerTrade);
     }
 
-    // ===== operadora: fechar =====
+    // ===== trading: close =====
 
-    /// Fecha a posição de uma ou mais instâncias no mesmo swap, direto no
-    /// pool. A cotação recebida é dividida na proporção do ativo vendido; de
-    /// cada parte sai a taxa, e o resto volta ao cofre.
+    /// Closes the position of one or more instances in the same swap, directly
+    /// on the pool. The quote received is split in proportion to the asset
+    /// sold; the fee comes out of each share, and the rest goes back to the
+    /// vault.
     ///
-    /// Fechar não olha pausa nem limites: são travas para entrar, e um stop
-    /// precisa conseguir sair sempre. Vale para mercado desabilitado também.
+    /// Closing ignores the pause and the limits: those are guards for entering,
+    /// and a stop must always be able to exit. It also works on a disabled
+    /// market.
     function closePositions(
         uint256[] calldata tokenIds,
         address pool,
@@ -655,8 +667,9 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         _settleAll(tokenIds, shares, batch);
     }
 
-    /// Fecha trocando pelo agregador. Não olha pausa, limites nem a lista de
-    /// tokens de cotação: quem está posicionado precisa conseguir sair.
+    /// Closes by swapping through the aggregator. It ignores the pause, the
+    /// limits and the list of quote tokens: whoever holds a position must be
+    /// able to exit.
     function closeViaAggregator(
         uint256[] calldata tokenIds,
         Pair calldata pair,
@@ -677,9 +690,9 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         _settleAll(tokenIds, shares, batch);
     }
 
-    /// Tira de cada cofre o ativo da posição. Se o dono sacou parte, vende o
-    /// que sobrou; se sacou tudo, a operadora precisa esquecer a posição
-    /// (`dropPosition`) antes.
+    /// Takes the asset of the position from each vault. If the owner withdrew
+    /// part of it, sells what is left; if they withdrew it all, the position
+    /// has to be dropped (`dropPosition`) first.
     function _takePositions(uint256[] calldata tokenIds, Batch memory batch) private returns (Shares memory shares) {
         uint256 count = tokenIds.length;
         shares = Shares(new InstanceVault[](count), new uint256[](count), new uint256[](0));
@@ -702,7 +715,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         uint256 count = tokenIds.length;
         uint256 distributed;
         for (uint256 i = 0; i < count; i++) {
-            // O último fica com o resto do arredondamento.
+            // The last one takes the rounding remainder.
             uint256 proceeds = i == count - 1
                 ? batch.amountOut - distributed
                 : FullMath.mulDiv(batch.amountOut, shares.gross[i], batch.amountIn);
@@ -711,13 +724,13 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         }
     }
 
-    /// Encerra a posição de uma instância: separa a taxa e põe o resto no
-    /// cofre.
+    /// Settles the position of an instance: sets the fee aside and puts the
+    /// rest in the vault.
     function _settle(uint256 tokenId, InstanceVault vault, uint256 sold, uint256 proceeds, Batch memory batch) private {
         Position memory position = positions[tokenId][batch.market];
         delete positions[tokenId][batch.market];
-        // Se o dono sacou parte do ativo, o custo do que foi vendido é a
-        // parte proporcional.
+        // If the owner withdrew part of the asset, the cost of what was sold is
+        // the proportional part.
         uint256 cost = sold >= position.base ? position.cost : FullMath.mulDiv(position.cost, sold, position.base);
 
         uint256 fee = _fee(tokenId, proceeds, batch.feeBps);
@@ -730,9 +743,10 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         );
     }
 
-    /// Perder quase tudo num trade só não é resultado de estratégia: ou o
-    /// mercado quebrou, ou alguém está executando contra o dono. A instância
-    /// para de abrir posição até o dono olhar e reativar.
+    /// Losing almost everything in a single trade is not the outcome of a
+    /// strategy: either the market broke or someone is executing against the
+    /// owner. The instance stops opening positions until the owner looks at it
+    /// and turns it back on.
     function _checkLoss(uint256 tokenId, address market, uint256 cost, uint256 proceeds) private {
         if (lossPauseBps != 0 && proceeds * BPS < cost * (BPS - lossPauseBps)) {
             limits[tokenId].paused = true;
@@ -740,11 +754,11 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         }
     }
 
-    // ===== operadora: faixas de liquidez (ordem limite, LP) =====
+    // ===== trading: liquidity ranges (limit order, LP) =====
 
-    /// Abre uma faixa num pool de um fork do Uniswap V3 cadastrado. O NFT da
-    /// faixa nasce no cofre. A taxa incide sobre a cotação que de fato entrou
-    /// na faixa, e é tirada do cofre à parte.
+    /// Opens a range in a pool of a registered Uniswap V3 fork. The NFT of the
+    /// range is minted to the vault. The fee applies to the quote that actually
+    /// went into the range, and is taken from the vault separately.
     function openRange(RangeOpen calldata p) external nonReentrant returns (uint256 nftId) {
         if (block.timestamp > p.deadline) revert Expired();
         _feeFor(p.tokenId, p.feeBps);
@@ -757,10 +771,10 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         if (!quoteTokens[p.quote]) revert QuoteTokenNotAllowed(p.quote);
         if (p.amount0 == 0 && p.amount1 == 0) revert ZeroAmount();
         bool quoteIs0 = p.quote == token0;
-        // O limite por trade vale para a cotação que entra. Uma faixa só de
-        // ativo (vender, por ordem limite, o que já está no cofre) não traz
-        // dinheiro novo, mas ainda exige a instância ativa e o mercado
-        // liberado — por isso conta como 1.
+        // The cap per trade applies to the quote going in. An asset-only range
+        // (selling, through a limit order, what is already in the vault) brings
+        // no new money, but still requires an active instance and an allowed
+        // market, so it counts as 1.
         uint256 quoteIn = quoteIs0 ? p.amount0 : p.amount1;
         _checkCanOpen(p.tokenId, p.pool, quoteIn == 0 ? 1 : quoteIn);
 
@@ -784,9 +798,10 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         emit RangeOpened(p.tokenId, p.manager, m.nftId, p.pool, m.liquidity, m.used0, m.used1, fee, p.decision);
     }
 
-    /// Retira a faixa inteira, com a taxa ganha no pool, e queima o NFT. A
-    /// nossa taxa incide sobre a cotação que saiu; o resto volta ao cofre.
-    /// Vale com o gerenciador desabilitado: quem está posicionado sai sempre.
+    /// Withdraws the whole range, with the fees earned in the pool, and burns
+    /// the NFT. Our fee applies to the quote that came out; the rest goes back
+    /// to the vault. It works with the manager disabled: whoever holds a
+    /// position can always exit.
     function closeRange(RangeClose calldata p) external nonReentrant {
         if (block.timestamp > p.deadline) revert Expired();
         uint16 feeBps = _feeFor(p.tokenId, p.feeBps);
@@ -810,12 +825,14 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         emit RangeClosed(p.tokenId, range.manager, p.nftId, baseOut, quoteOut, fee, p.decision);
     }
 
-    /// O preço atual do pool tem de estar perto do médio. Junto com o próprio
-    /// pool — que só aceita depósito de um lado só fora do preço atual —, isso
-    /// põe uma ordem de venda acima do preço médio e uma de compra abaixo.
+    /// The pool's current price has to be close to the average. Together with
+    /// the pool itself, which only accepts a one-sided deposit away from the
+    /// current price, this puts a sell order above the average price and a buy
+    /// order below it.
     ///
-    /// Vale também para fechar: se o preço estiver fora, a operadora espera;
-    /// o dono não fica preso, porque saca o NFT do cofre e retira sozinho.
+    /// It also applies to closing: if the price is off, whoever trades waits;
+    /// the owner is not stuck, because they can withdraw the NFT from the vault
+    /// and exit on their own.
     function _checkRangePrice(PositionVenue memory venue, address pool) private view {
         if (venue.twapWindow == 0) return;
         (int24 spot, int24 mean) = venue.adapter.ticks(pool, venue.twapWindow);
@@ -824,8 +841,8 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         if (uint256(gap) > venue.maxTickDeviation) revert RangePriceDeviation(spot, mean);
     }
 
-    /// O cofre (dono do NFT) chama o gerenciador; os valores chegam aqui e
-    /// são medidos.
+    /// The vault (owner of the NFT) calls the manager; the amounts arrive here
+    /// and are measured.
     function _exitRange(InstanceVault vault, Range memory range, bytes memory exitData)
         private
         returns (uint256 baseOut, uint256 quoteOut)
@@ -837,21 +854,22 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         quoteOut = IERC20(range.quote).balanceOf(address(this)) - quoteBefore;
     }
 
-    // ===== operadora: troca no cofre (faixas) =====
+    // ===== trading: swap in the vault (ranges) =====
 
-    /// Troca `amountIn` de um token do cofre pelo outro token do mesmo pool,
-    /// pelo agregador, e devolve a saída ao cofre. Não registra posição: o
-    /// que entra fica no cofre, para uma faixa ou para o dono.
+    /// Swaps `amountIn` of a token in the vault for the other token of the same
+    /// pool, through the aggregator, and returns the output to the vault. It
+    /// records no position: what comes in stays in the vault, for a range or
+    /// for the owner.
     ///
-    /// - Um dos dois lados é sempre um token de cotação aceito.
-    /// - Gastar cotação num ativo é entrada: instância ativa, mercado (o
-    ///   pool) liberado, teto por trade e gerenciador habilitado. Trocar uma
-    ///   cotação pela outra só olha a pausa e o teto.
-    /// - Vender ativo por cotação é saída: vale sempre, como fechar.
-    /// - A saída respeita o preço médio do pool, na tolerância
-    ///   `vaultSwapDeviationBps`. Gerenciador sem janela (pool sem histórico)
-    ///   fica só com o mínimo pedido.
-    /// - A taxa é a da faixa: sobre a cotação, zero no AMM parceiro.
+    ///  - One of the two sides is always an accepted quote token.
+    ///  - Spending quote on an asset is an entry: active instance, allowed
+    ///    market (the pool), cap per trade and manager enabled. Swapping one
+    ///    quote for the other only checks the pause and the cap.
+    ///  - Selling an asset for quote is an exit: always allowed, like closing.
+    ///  - The output respects the pool's average price, within
+    ///    `vaultSwapDeviationBps`. A manager without a window (pool without
+    ///    history) only has the requested minimum.
+    ///  - The fee is that of the range: on the quote, zero on a partner AMM.
     function swapInVault(VaultSwap calldata p, Route calldata route) external nonReentrant returns (uint256 amountOut) {
         if (block.timestamp > p.deadline) revert Expired();
         uint16 feeBps = _feeFor(p.tokenId, p.feeBps);
@@ -877,8 +895,8 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         emit VaultSwapped(p.tokenId, p.pool, p.tokenIn, tokenOut, p.amountIn, amountOut, fee, p.decision);
     }
 
-    /// Confere o par da troca e as travas de entrada. Devolve o token de
-    /// saída.
+    /// Checks the pair of the swap and the entry guards. Returns the output
+    /// token.
     function _swapPair(PositionVenue memory venue, VaultSwap calldata p) private view returns (address tokenOut) {
         if (address(venue.adapter) == address(0)) revert VenueDisabled(p.manager);
         (address token0, address token1) = venue.adapter.poolTokens(venue.factory, p.pool);
@@ -900,7 +918,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         _checkCanOpen(p.tokenId, p.pool, p.amountIn);
     }
 
-    /// A saída de uma troca no cofre contra o preço médio do pool.
+    /// The output of a swap in the vault against the pool's average price.
     function _checkSwapPrice(
         PositionVenue memory venue,
         address pool,
@@ -915,39 +933,41 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         if (amountOut * BPS < expected * (BPS - vaultSwapDeviationBps)) revert PriceDeviation(amountOut, expected);
     }
 
-    // ===== pelo agregador =====
+    // ===== through the aggregator =====
 
-    /// Chave de um par no caminho do agregador. Faz o papel do endereço do
-    /// pool: é o que o dono passa a `setMarketAllowed` para liberar o par.
+    /// Key of a pair on the aggregator path. It plays the role of the pool
+    /// address: it is what the owner passes to `setMarketAllowed` to allow the
+    /// pair.
     function pairKey(address base, address quote) public pure returns (address) {
         return address(uint160(uint256(keccak256(abi.encode(base, quote)))));
     }
 
-    /// Token base de um mercado, seja ele um pool cadastrado ou um par.
+    /// Base token of a market, be it a registered pool or a pair.
     function _baseOf(address market) private view returns (address) {
         address base = markets[market].base;
         return base != address(0) ? base : pairs[market].base;
     }
 
-    /// Confere o par e registra a chave dele na primeira vez.
+    /// Checks the pair and records its key the first time.
     function _usePair(Pair calldata pair) private returns (address key) {
         if (pair.base == address(0) || pair.quote == address(0) || pair.base == pair.quote) revert InvalidPair();
         key = pairKey(pair.base, pair.quote);
-        // A chave não pode coincidir com um pool cadastrado: os dois dividem
-        // os mapas de posição.
+        // The key cannot match a registered pool: both share the position maps.
         if (markets[key].base != address(0)) revert InvalidPair();
         if (pairs[key].base == address(0)) pairs[key] = Pair(pair.base, pair.quote);
     }
 
-    /// Entrega `amountIn` de `tokenIn` ao agregador e mede o que voltou.
+    /// Hands `amountIn` of `tokenIn` to the aggregator and measures what came
+    /// back.
     ///
-    /// O contrato não entende a rota; o que ele garante é o que mede:
-    ///  - o agregador só consegue puxar `amountIn` (aprovação exata, zerada
-    ///    em seguida) — as taxas guardadas aqui ficam fora do alcance;
-    ///  - a entrada inteira foi consumida;
-    ///  - a saída chegou neste contrato e é pelo menos `minOut`;
-    ///  - havendo pool de referência para o par, a saída respeita o preço
-    ///    médio dele, na tolerância daquele mercado.
+    /// The contract does not understand the route; what it guarantees is what
+    /// it measures:
+    ///  - the aggregator can only pull `amountIn` (exact approval, reset right
+    ///    after), so the fees held here are out of reach;
+    ///  - the whole input was consumed;
+    ///  - the output arrived in this contract and is at least `minOut`;
+    ///  - if the pair has a reference pool, the output respects its average
+    ///    price, within that market's tolerance.
     function _aggregatorSwap(
         address key,
         Route calldata route,
@@ -966,8 +986,8 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         if (!ok) revert AggregatorCallFailed();
         IERC20(tokenIn).forceApprove(route.target, 0);
 
-        // As posições foram dimensionadas pelo valor todo: sobra ou falta de
-        // entrada é erro, como no pool direto.
+        // The positions were sized by the full amount: any input left over or
+        // missing is an error, as on the direct pool.
         if (IERC20(tokenIn).balanceOf(address(this)) + amountIn != inBefore) revert SwapNotFilled();
 
         amountOut = IERC20(tokenOut).balanceOf(address(this)) - outBefore;
@@ -983,23 +1003,23 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         }
     }
 
-    // ===== taxa e saque =====
+    // ===== fee and withdrawal =====
 
-    /// A taxa de um valor. A isenção da instância vale para a taxa do
-    /// protocolo, não para a do assinante.
+    /// The fee on an amount. The exemption of an instance applies to the
+    /// protocol's fee, not to the signer's.
     function _fee(uint256 tokenId, uint256 amount, uint16 feeBps) private view returns (uint256) {
         if (feeBps == 0 || (feeExempt[tokenId] && msg.sender == operator)) return 0;
         return (amount * feeBps) / BPS;
     }
 
-    /// Credita a taxa a quem operou: a da operadora vai para a tesouraria, a
-    /// do assinante fica inteira com ele.
+    /// Credits the fee to whoever traded: the operator's goes to the treasury,
+    /// the signer's is entirely theirs.
     function _creditFee(address token, uint256 fee) private {
         if (fee > 0) claimable[msg.sender == operator ? treasury : msg.sender][token] += fee;
     }
 
-    /// Saca as taxas acumuladas de quem chama, no token indicado. Quem saca
-    /// paga o gas.
+    /// Withdraws the caller's accrued fees in the given token. Whoever
+    /// withdraws pays the gas.
     function withdraw(address token) external nonReentrant returns (uint256 amount) {
         amount = claimable[msg.sender][token];
         if (amount == 0) revert NothingToWithdraw();
@@ -1008,19 +1028,19 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         emit Withdrawn(msg.sender, token, amount);
     }
 
-    // ===== swap e preço =====
+    // ===== swap and price =====
 
-    /// Tira `amount` do cofre e devolve o que de fato chegou (tokens com taxa
-    /// na transferência entregam menos).
+    /// Takes `amount` from the vault and returns what actually arrived (tokens
+    /// with a transfer fee deliver less).
     function _take(InstanceVault vault, address token, uint256 amount) private returns (uint256 received) {
         uint256 before = IERC20(token).balanceOf(address(this));
         vault.transferOut(token, address(this), amount);
         received = IERC20(token).balanceOf(address(this)) - before;
     }
 
-    /// Troca `amountIn` de `tokenIn` direto no pool, recebendo aqui. Falar com
-    /// o pool sem passar por um router tira um contrato de terceiros do
-    /// caminho do dinheiro.
+    /// Swaps `amountIn` of `tokenIn` directly on the pool, receiving here.
+    /// Talking to the pool without a router takes a third-party contract out of
+    /// the path of the money.
     function _swap(address pool, address tokenIn, address tokenOut, uint256 amountIn)
         private
         returns (uint256 amountOut)
@@ -1034,20 +1054,22 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
                 address(this),
                 zeroForOne,
                 int256(amountIn),
-                // Sem limite de preço próprio: quem limita é minOut e o TWAP.
+                // No price limit of its own: minOut and the TWAP are the
+                // limits.
                 zeroForOne ? TickMath.MIN_SQRT_RATIO + 1 : TickMath.MAX_SQRT_RATIO - 1,
                 abi.encode(tokenIn)
             );
         _activePool = address(0);
 
-        // Pool sem liquidez para a ordem inteira consome só parte da entrada.
-        // Aqui isso é erro: as posições foram dimensionadas pelo valor todo.
+        // A pool without liquidity for the whole order consumes only part of
+        // the input. Here that is an error: the positions were sized by the
+        // full amount.
         if (uint256(zeroForOne ? amount0 : amount1) != amountIn) revert SwapNotFilled();
         amountOut = IERC20(tokenOut).balanceOf(address(this)) - before;
     }
 
-    /// Troca e confere o resultado contra o mínimo pedido pela operadora e
-    /// contra o preço médio do pool.
+    /// Swaps and checks the result against the minimum requested by the caller
+    /// and against the pool's average price.
     function _swapChecked(
         address pool,
         Market memory market,
@@ -1063,7 +1085,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         if (amountOut * BPS < expected * (BPS - market.maxDeviationBps)) revert PriceDeviation(amountOut, expected);
     }
 
-    /// Chamado pelo pool no meio do swap para receber o token de entrada.
+    /// Called by the pool in the middle of the swap to receive the input token.
     function uniswapV3SwapCallback(int256 amount0Delta, int256 amount1Delta, bytes calldata data) external {
         if (msg.sender != _activePool) revert BadCallback();
         address tokenIn = abi.decode(data, (address));
@@ -1071,20 +1093,21 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         IERC20(tokenIn).safeTransfer(msg.sender, owed);
     }
 
-    // ===== administração =====
+    // ===== administration =====
 
-    /// Isenta (ou deixa de isentar) uma instância da taxa. A operadora também
-    /// pode: isentar só tira receita do protocolo, nunca do usuário, e é o
-    /// que o painel de administração faz com os bots da casa e a whitelist.
+    /// Exempts an instance from the operator's fee (or stops exempting it). The
+    /// operator can do it too: an exemption only takes revenue from the
+    /// protocol, never from the user, and it is what the admin panel does for
+    /// house bots and the whitelist.
     function setFeeExempt(uint256 tokenId, bool exempt) external {
         if (msg.sender != owner() && msg.sender != operator) revert NotOperator();
         feeExempt[tokenId] = exempt;
         emit FeeExemptSet(tokenId, exempt);
     }
 
-    /// Cadastra ou altera um mercado. Os tokens são conferidos contra o
-    /// próprio pool. Desabilitar impede novas entradas; posições abertas
-    /// continuam podendo ser fechadas.
+    /// Registers or changes a market. The tokens are checked against the pool
+    /// itself. Disabling blocks new entries; open positions can still be
+    /// closed.
     function setMarket(
         address pool,
         address base,
@@ -1104,8 +1127,8 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         emit MarketSet(pool, base, quote, enabled, twapWindow, maxDeviationBps);
     }
 
-    /// Cadastra um gerenciador de posições de um fork do Uniswap V3: a
-    /// factory dos pools dele e o adaptador que monta as chamadas.
+    /// Registers a position manager of a Uniswap V3 fork: the factory of its
+    /// pools and the adapter that builds the calls.
     function setPositionVenue(address manager, PositionVenue calldata venue) external onlyOwner {
         if (manager == address(0) || venue.factory == address(0) || address(venue.adapter) == address(0)) {
             revert ZeroAddress();
@@ -1151,8 +1174,9 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         emit QuoteTokenSet(token, allowed);
     }
 
-    /// Prende os swaps de um par pelo agregador ao preço médio de um pool
-    /// cadastrado do mesmo par. `pool = address(0)` remove a referência.
+    /// Binds the swaps of a pair through the aggregator to the average price of
+    /// a registered pool of the same pair. `pool = address(0)` removes the
+    /// reference.
     function setPairReference(address base, address quote, address pool) external onlyOwner {
         if (pool != address(0)) {
             Market memory market = markets[pool];

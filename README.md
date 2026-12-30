@@ -11,12 +11,12 @@ its owner's wallet.
 
 | Contract | What it does |
 |---|---|
-| `BotInstanceNFT` | ERC-721 where each token is one bot instance. Paid mint in rounds (price and supply set by the owner multisig), free mint of a chosen id by the minter (the backend, when an agent is created), credit top-ups, partner revenue share, and pull-based withdrawals. |
+| `BotInstanceNFT` | ERC-721 where each token is one bot instance. Paid mint in rounds (price and supply set by the contract owner), free mint of a chosen id by the minter (the backend, when an agent is created), credit top-ups, partner revenue share, and pull-based withdrawals. |
 | `InstanceArt` | The token metadata, built on-chain: `tokenURI` returns the name, description and an SVG image as a `data:` URI. No server, IPFS or gateway is involved. |
 | `InstanceVault` | One vault per NFT, holding everything that belongs to that instance: the quote token, the assets it bought and its liquidity-range NFTs. The current owner of the NFT withdraws anything at any time. Transferring the NFT transfers the vault. |
 | `TradeExecutor` | Executes the trades of the instances, moving funds between their vaults and the venues. Charges the volume fee. Not upgradeable. |
 | `UniswapV4Adapter` | Swaps directly on a Uniswap v4 pool. A stateless target for the executor's aggregator path. |
-| `FeeTierAdapter`, `TickSpacingAdapter` | Build the calls to the position manager of a Uniswap V3 fork, for liquidity ranges. One identifies pools by fee tier (Uniswap V3), the other by tick spacing (Ramses V3). A new fork is a new adapter registered by the multisig. |
+| `FeeTierAdapter`, `TickSpacingAdapter` | Build the calls to the position manager of a Uniswap V3 fork, for liquidity ranges. One identifies pools by fee tier (Uniswap V3), the other by tick spacing (Ramses V3). A new fork is a new adapter registered by the contract owner. |
 
 ### Custody model
 
@@ -36,7 +36,7 @@ the asset of an open position, the executor sells what is left; if nothing
 is left, the position is dropped.
 
 Trades are started by the operator wallet (the backend signer, replaceable by
-the multisig with `setOperator`) or, instead of it, by one signer the instance
+the contract owner with `setOperator`) or, instead of it, by one signer the instance
 owner chooses with `setSigner` — their own system, for instance. An instance
 has one of the two at a time: while a signer is set, the operator can neither
 open nor close anything on it, including positions it opened itself. The
@@ -51,13 +51,13 @@ What a compromised operator or signer can do is limited on-chain:
 - on the direct Uniswap v3 path, the executed price is held to the pool's own
   time-weighted average, within a per-market tolerance;
 - on the aggregator path the executor approves exactly the input, only to
-  targets approved by the multisig, and measures what came back. Pairs with a
+  targets approved by the contract owner, and measures what came back. Pairs with a
   reference pool are also held to its average price;
 - liquidity ranges only go into pools of the factory registered for that
   position manager, and only while the pool's current tick is close to its
   time-weighted average. With single-sided deposits, this keeps a sell order
   above the average price and a buy order below it;
-- the fee of a trade is never above `volumeFeeBps`, which the multisig can
+- the fee of a trade is never above `volumeFeeBps`, which the contract owner can
   set up to 1%;
 - a trade that loses more than a configurable share of its cost pauses the
   instance until its owner re-enables it.
@@ -144,8 +144,8 @@ pool with enough observations for the window), `MINT_USD_TOKEN`,
 optionally, `TWAP_WINDOW` (seconds, default 1800), `MINT_MIN_WEI` and
 `MINT_MAX_WEI` (default half and double `MINT_PRICE_WEI`). The ETH price then
 follows the pool's TWAP, clamped to the bounds, and the dollar token is
-accepted at the same price. `MINT_PRICE_WEI` stays as the fallback if the
-multisig turns dollar pricing off (`setUsdPricing` with pool `address(0)`).
+accepted at the same price. `MINT_PRICE_WEI` stays as the fallback if the contract
+owner turns dollar pricing off (`setUsdPricing` with pool `address(0)`).
 Apps read the current price with `ethMintPrice()`.
 
 The TypeScript SDK ([`@lucrios/sdk`](https://github.com/lucrios-finance/sdk))
