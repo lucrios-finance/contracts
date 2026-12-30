@@ -36,10 +36,12 @@ the asset of an open position, the executor sells what is left; if nothing
 is left, the position is dropped.
 
 Trades are started by the operator wallet (the backend signer, replaceable by
-the multisig with `setOperator`) or by one signer the instance owner chooses
-with `setSigner` — their own system, for instance. The delegation belongs to
-the owner who made it: a buyer of the NFT does not inherit it, and
-`address(0)` revokes it. Whoever signs decides; the contracts limit and record.
+the multisig with `setOperator`) or, instead of it, by one signer the instance
+owner chooses with `setSigner` — their own system, for instance. An instance
+has one of the two at a time: while a signer is set, the operator can neither
+open nor close anything on it, including positions it opened itself. The
+delegation belongs to the owner who made it: a buyer of the NFT does not
+inherit it, and `address(0)` hands the instance back to the operator. Whoever signs decides; the contracts limit and record.
 What a compromised operator or signer can do is limited on-chain:
 
 - the result of a trade only goes to the vault of the instance;
@@ -81,10 +83,17 @@ decision that was published for it.
 
 A volume fee on the quote token that enters or leaves each trade, taken from
 the trade itself. The operator passes the fee of each trade (zero on partner
-venues) and the contract refuses anything above `volumeFeeBps`; an owner's
-signer always pays `volumeFeeBps`. Instances
-marked `feeExempt` and position venues marked `feeExempt` pay nothing. Fees
-accrue as claimable balances and are withdrawn by the treasury.
+venues) and the contract refuses anything above `volumeFeeBps`. The operator's
+fees go to the treasury, and instances marked `feeExempt` do not pay them.
+
+A signer's fee is a fixed 0.5% per trade, set in the code, and goes entirely to
+the signer, who may also ask for zero. Position venues marked `feeExempt` pay
+no fee in either case. Fees accrue as claimable balances and are withdrawn by
+whoever earned them.
+
+Because a signer earns on every trade, a malicious one gains by trading back
+and forth. `maxPerTrade` does not cap how often it trades: set only a signer
+you trust, or a contract that limits the total.
 
 ## Development
 

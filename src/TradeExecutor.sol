@@ -29,9 +29,10 @@ interface IWETH {
 /// este contrato só guarda as taxas ainda não sacadas. O dono do NFT saca do
 /// cofre a qualquer momento, sem passar por aqui.
 ///
-/// Só a carteira operadora (o assinador do backend) inicia trades. Ela decide;
-/// este contrato limita e registra. O que uma operadora comprometida consegue
-/// fazer é limitado aqui, não no backend:
+/// Quem inicia os trades de uma instância é a carteira operadora (o assinador
+/// do backend) ou, no lugar dela, o assinante que o dono escolheu
+/// (`setSigner`). Quem assina decide; este contrato limita e registra. O que
+/// uma chave comprometida consegue fazer é limitado aqui, não no backend:
 ///  - o resultado de um trade só vai para o cofre da instância;
 ///  - só mercados liberados pelo dono (um a um, ou todos com `anyMarket`);
 ///  - valor por trade limitado pelo dono, que também pode pausar;
@@ -58,6 +59,9 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
     /// Teto da taxa de volume: 1%.
     uint16 public constant MAX_VOLUME_FEE_BPS = 100;
     uint256 public constant MAX_DEVIATION_BPS = 1_000;
+    /// Taxa de um assinante, por trade: 0,5%. Fixa no código, para não mudar
+    /// depois que o dono o escolheu.
+    uint16 private constant SIGNER_FEE_BPS = 50;
 
     struct Market {
         address base;
@@ -413,10 +417,15 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         emit MarketAllowedSet(tokenId, market, allowed);
     }
 
-    /// Escolhe quem, além da operadora, pode operar esta instância: abrir e
-    /// fechar posições e faixas e embrulhar ETH, com as mesmas travas da
-    /// operadora (limites, mercados liberados, agregadores, preço médio) e
-    /// sempre com a taxa cheia. `address(0)` revoga.
+    /// Escolhe quem opera esta instância no lugar da operadora: abrir e fechar
+    /// posições e faixas e embrulhar ETH, com as mesmas travas dela (limites,
+    /// mercados liberados, agregadores, preço médio). A operadora perde o
+    /// acesso, inclusive às posições que abriu. A taxa do assinante é dele.
+    /// `address(0)` devolve a instância à operadora.
+    ///
+    /// O assinante ganha a cada trade, e o teto por trade não limita quantos
+    /// ele faz: apontar para alguém de confiança ou para um contrato que
+    /// limite o total.
     function setSigner(uint256 tokenId, address signer) external onlyInstanceOwner(tokenId) {
         _delegations[tokenId] = Delegation({owner: msg.sender, signer: signer});
         emit SignerSet(tokenId, msg.sender, signer);
@@ -504,7 +513,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         uint256 deadline,
         bytes32 decision
     ) external nonReentrant {
-        _checkBatch(tokenIds.length, quoteIns.length, deadline, feeBps);
+        _checkBatch(tokenIds.length, quoteIns.length, deadline);
         feeBps = _feeFor(tokenIds, feeBps);
         Market memory market = markets[pool];
         if (!market.enabled) revert MarketDisabled(pool);
@@ -527,7 +536,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         bytes32 decision,
         Route calldata route
     ) external nonReentrant {
-        _checkBatch(tokenIds.length, quoteIns.length, deadline, feeBps);
+        _checkBatch(tokenIds.length, quoteIns.length, deadline);
         feeBps = _feeFor(tokenIds, feeBps);
         if (!quoteTokens[pair.quote]) revert QuoteTokenNotAllowed(pair.quote);
 
@@ -538,28 +547,34 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         _recordPositions(tokenIds, shares, batch);
     }
 
-    /// Quem pode operar estas instâncias e com que taxa. A operadora informa
-    /// a taxa de cada trade (zero nos AMMs parceiros); o assinante de um dono
-    /// paga sempre a taxa cheia, ou a isenção ficaria na mão de quem paga.
-    function _feeFor(uint256[] calldata tokenIds, uint16 feeBps) private view returns (uint16) {
-        if (msg.sender == operator) return feeBps;
+    /// Quem pode operar estas instâncias e com que taxa: ver a versão de uma
+    /// instância só.
+    function _feeFor(uint256[] calldata tokenIds, uint16 feeBps) private view returns (uint16 charged) {
         for (uint256 i = 0; i < tokenIds.length; i++) {
-            if (signerOf(tokenIds[i]) != msg.sender) revert NotSigner(tokenIds[i]);
+            charged = _feeFor(tokenIds[i], feeBps);
         }
-        return volumeFeeBps;
     }
 
+    /// Uma instância tem um operador por vez: o assinante que o dono escolheu
+    /// ou, sem escolha, a operadora da Lucrios. Com assinante, a operadora não
+    /// abre nem fecha nada.
+    ///
+    /// A operadora informa a taxa de cada trade (zero nos AMMs parceiros), até
+    /// `volumeFeeBps`. A do assinante é fixa e fica com ele; pedir zero é
+    /// abrir mão dela, que é o caso do dono operando a própria instância.
     function _feeFor(uint256 tokenId, uint16 feeBps) private view returns (uint16) {
-        if (msg.sender == operator) return feeBps;
-        if (signerOf(tokenId) != msg.sender) revert NotSigner(tokenId);
-        return volumeFeeBps;
+        address active = signerOf(tokenId);
+        if (active == address(0)) active = operator;
+        if (msg.sender != active) revert NotSigner(tokenId);
+        if (msg.sender != operator) return feeBps == 0 ? 0 : SIGNER_FEE_BPS;
+        if (feeBps > volumeFeeBps) revert FeeTooHigh(feeBps, volumeFeeBps);
+        return feeBps;
     }
 
-    function _checkBatch(uint256 count, uint256 otherCount, uint256 deadline, uint16 feeBps) private view {
+    function _checkBatch(uint256 count, uint256 otherCount, uint256 deadline) private view {
         if (block.timestamp > deadline) revert Expired();
         if (count == 0) revert EmptyBatch();
         if (otherCount != count) revert LengthMismatch();
-        if (feeBps > volumeFeeBps) revert FeeTooHigh(feeBps, volumeFeeBps);
     }
 
     /// Confere os limites de cada instância, tira a cotação do cofre e separa
@@ -578,7 +593,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
             shares.vaults[i] = _vault(tokenId);
             uint256 received = _take(shares.vaults[i], batch.tokenIn, quoteIns[i]);
             uint256 fee = _fee(tokenId, received, batch.feeBps);
-            if (fee > 0) claimable[treasury][batch.tokenIn] += fee;
+            _creditFee(batch.tokenIn, fee);
             shares.gross[i] = received;
             shares.fees[i] = fee;
             batch.amountIn += received - fee;
@@ -629,7 +644,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         uint256 deadline,
         bytes32 decision
     ) external nonReentrant {
-        _checkBatch(tokenIds.length, tokenIds.length, deadline, feeBps);
+        _checkBatch(tokenIds.length, tokenIds.length, deadline);
         feeBps = _feeFor(tokenIds, feeBps);
         Market memory market = markets[pool];
         if (market.base == address(0)) revert InvalidMarket();
@@ -651,7 +666,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         bytes32 decision,
         Route calldata route
     ) external nonReentrant {
-        _checkBatch(tokenIds.length, tokenIds.length, deadline, feeBps);
+        _checkBatch(tokenIds.length, tokenIds.length, deadline);
         feeBps = _feeFor(tokenIds, feeBps);
         address key = pairKey(pair.base, pair.quote);
         if (pairs[key].base == address(0)) revert InvalidPair();
@@ -706,7 +721,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         uint256 cost = sold >= position.base ? position.cost : FullMath.mulDiv(position.cost, sold, position.base);
 
         uint256 fee = _fee(tokenId, proceeds, batch.feeBps);
-        if (fee > 0) claimable[treasury][batch.tokenOut] += fee;
+        _creditFee(batch.tokenOut, fee);
         _checkLoss(tokenId, batch.market, cost, proceeds);
 
         IERC20(batch.tokenOut).safeTransfer(address(vault), proceeds - fee);
@@ -732,7 +747,6 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
     /// na faixa, e é tirada do cofre à parte.
     function openRange(RangeOpen calldata p) external nonReentrant returns (uint256 nftId) {
         if (block.timestamp > p.deadline) revert Expired();
-        if (p.feeBps > volumeFeeBps) revert FeeTooHigh(p.feeBps, volumeFeeBps);
         _feeFor(p.tokenId, p.feeBps);
         PositionVenue memory venue = positionVenues[p.manager];
         if (!venue.enabled) revert VenueDisabled(p.manager);
@@ -758,7 +772,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
             venue.feeExempt ? 0 : _fee(p.tokenId, quoteIs0 ? minted.used0 : minted.used1, _feeFor(p.tokenId, p.feeBps));
         if (fee > 0) {
             _take(vault, p.quote, fee);
-            claimable[treasury][p.quote] += fee;
+            _creditFee(p.quote, fee);
         }
 
         _recordRange(p, minted, quoteIs0 ? token1 : token0, fee);
@@ -775,7 +789,6 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
     /// Vale com o gerenciador desabilitado: quem está posicionado sai sempre.
     function closeRange(RangeClose calldata p) external nonReentrant {
         if (block.timestamp > p.deadline) revert Expired();
-        if (p.feeBps > volumeFeeBps) revert FeeTooHigh(p.feeBps, volumeFeeBps);
         uint16 feeBps = _feeFor(p.tokenId, p.feeBps);
         Range memory range = ranges[p.tokenId][p.nftId];
         if (range.manager == address(0)) revert NoRange(p.tokenId, p.nftId);
@@ -791,7 +804,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
         );
 
         uint256 fee = venue.feeExempt ? 0 : _fee(p.tokenId, quoteOut, feeBps);
-        if (fee > 0) claimable[treasury][range.quote] += fee;
+        _creditFee(range.quote, fee);
         if (baseOut > 0) IERC20(range.base).safeTransfer(address(vault), baseOut);
         if (quoteOut > fee) IERC20(range.quote).safeTransfer(address(vault), quoteOut - fee);
         emit RangeClosed(p.tokenId, range.manager, p.nftId, baseOut, quoteOut, fee, p.decision);
@@ -841,7 +854,6 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
     /// - A taxa é a da faixa: sobre a cotação, zero no AMM parceiro.
     function swapInVault(VaultSwap calldata p, Route calldata route) external nonReentrant returns (uint256 amountOut) {
         if (block.timestamp > p.deadline) revert Expired();
-        if (p.feeBps > volumeFeeBps) revert FeeTooHigh(p.feeBps, volumeFeeBps);
         uint16 feeBps = _feeFor(p.tokenId, p.feeBps);
         PositionVenue memory venue = positionVenues[p.manager];
         address tokenOut = _swapPair(venue, p);
@@ -860,7 +872,7 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
             fee = _fee(p.tokenId, amountOut, feeBps);
             amountOut -= fee;
         }
-        if (fee > 0) claimable[treasury][quoteIn ? p.tokenIn : tokenOut] += fee;
+        _creditFee(quoteIn ? p.tokenIn : tokenOut, fee);
         IERC20(tokenOut).safeTransfer(address(vault), amountOut);
         emit VaultSwapped(p.tokenId, p.pool, p.tokenIn, tokenOut, p.amountIn, amountOut, fee, p.decision);
     }
@@ -973,10 +985,17 @@ contract TradeExecutor is Ownable2Step, ReentrancyGuard, IUniswapV3SwapCallback 
 
     // ===== taxa e saque =====
 
-    /// A taxa de um valor: zero para instância isenta.
+    /// A taxa de um valor. A isenção da instância vale para a taxa do
+    /// protocolo, não para a do assinante.
     function _fee(uint256 tokenId, uint256 amount, uint16 feeBps) private view returns (uint256) {
-        if (feeBps == 0 || feeExempt[tokenId]) return 0;
+        if (feeBps == 0 || (feeExempt[tokenId] && msg.sender == operator)) return 0;
         return (amount * feeBps) / BPS;
+    }
+
+    /// Credita a taxa a quem operou: a da operadora vai para a tesouraria, a
+    /// do assinante fica inteira com ele.
+    function _creditFee(address token, uint256 fee) private {
+        if (fee > 0) claimable[msg.sender == operator ? treasury : msg.sender][token] += fee;
     }
 
     /// Saca as taxas acumuladas de quem chama, no token indicado. Quem saca

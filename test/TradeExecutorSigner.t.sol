@@ -8,7 +8,7 @@ import {BotInstanceNFT} from "../src/BotInstanceNFT.sol";
 import {TradeExecutor} from "../src/TradeExecutor.sol";
 import {Token, MockWETH, MockAggregator} from "./Mocks.sol";
 
-/// O assinante que o dono escolhe, além da operadora.
+/// O assinante que o dono escolhe, no lugar da operadora.
 contract TradeExecutorSignerTest is Test {
     BotInstanceNFT nft;
     TradeExecutor executor;
@@ -173,30 +173,89 @@ contract TradeExecutorSignerTest is Test {
         assertEq(nvda.balanceOf(signer), 0);
     }
 
-    function test_theSignerAlwaysPaysTheFullFee() public {
+    function test_theSignerKeepsTheWholeFee() public {
         _delegate();
-        // Pede taxa zero; o contrato cobra a cheia.
-        _open(signer, _ids(ALICE), 1_000e18, 0, FEE);
-        assertEq(executor.claimable(treasury, address(usdg)), 5e18);
+        // Pede 0,01%; a taxa do assinante é fixa em 0,5%.
+        _open(signer, _ids(ALICE), 1_000e18, 1, FEE);
+        assertEq(executor.claimable(signer, address(usdg)), 5e18);
 
+        _close(signer, ALICE, 1_500e18, FEE);
+        assertEq(executor.claimable(signer, address(usdg)), 12.5e18);
+        assertEq(executor.claimable(treasury, address(usdg)), 0);
+
+        vm.prank(signer);
+        executor.withdraw(address(usdg));
+        assertEq(usdg.balanceOf(signer), 12.5e18);
+    }
+
+    function test_theSignerMayGiveUpTheFee() public {
+        _delegate();
+        _open(signer, _ids(ALICE), 1_000e18, 0, 0);
         _close(signer, ALICE, 1_500e18, 0);
-        assertEq(executor.claimable(treasury, address(usdg)), 12.5e18);
+        assertEq(executor.claimable(signer, address(usdg)), 0);
+        assertEq(executor.claimable(treasury, address(usdg)), 0);
     }
 
-    function test_theOperatorStillChoosesTheFeeAndKeepsAccess() public {
+    function test_theVolumeFeeDoesNotChangeTheSignerFee() public {
         _delegate();
-        _open(operator, _ids(ALICE), 1_000e18, 0, 0);
-        assertEq(executor.claimable(treasury, address(usdg)), 0);
-        _close(operator, ALICE, 1_500e18, 0);
-        assertEq(executor.claimable(treasury, address(usdg)), 0);
+        vm.prank(multisig);
+        executor.setVolumeFee(0);
+        _open(signer, _ids(ALICE), 1_000e18, FEE, FEE);
+        assertEq(executor.claimable(signer, address(usdg)), 5e18);
+
+        vm.prank(multisig);
+        executor.setVolumeFee(100);
+        _close(signer, ALICE, 1_500e18, 100);
+        assertEq(executor.claimable(signer, address(usdg)), 12.5e18);
     }
 
-    function test_anExemptInstanceStaysExemptWithASigner() public {
+    function test_anExemptInstanceStillPaysItsSigner() public {
         vm.prank(operator);
         executor.setFeeExempt(ALICE, true);
         _delegate();
-        _open(signer, _ids(ALICE), 1_000e18, FEE, 0);
-        assertEq(executor.claimable(treasury, address(usdg)), 0);
+        _open(signer, _ids(ALICE), 1_000e18, FEE, FEE);
+        assertEq(executor.claimable(signer, address(usdg)), 5e18);
+    }
+
+    // ===== a operadora sai =====
+
+    function test_theOperatorLosesAccessWhileThereIsASigner() public {
+        // Uma posição aberta pela operadora antes da escolha.
+        _open(operator, _ids(ALICE), 1_000e18, 0, 0);
+        _delegate();
+
+        vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
+        _close(operator, ALICE, 1_500e18, 0);
+        vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
+        _open(operator, _ids(ALICE), 1_000e18, 0, 0);
+        // Num lote, basta uma instância com assinante.
+        vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
+        _open(operator, _ids(BOB, ALICE), 1_000e18, 0, 0);
+
+        vm.deal(executor.vaultOf(ALICE), 1 ether);
+        vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
+        vm.prank(operator);
+        executor.wrapNative(ALICE);
+
+        // A posição passa a ser de quem o dono escolheu.
+        _close(signer, ALICE, 1_500e18, 0);
+        assertEq(nvda.balanceOf(executor.vaultOf(ALICE)), 0);
+    }
+
+    function test_theOperatorIsBackWhenTheSignerIsRevoked() public {
+        _delegate();
+        vm.prank(alice);
+        executor.setSigner(ALICE, address(0));
+        _open(operator, _ids(ALICE), 1_000e18, FEE, FEE);
+        assertEq(executor.claimable(treasury, address(usdg)), 5e18);
+    }
+
+    function test_theOwnerCanBeTheirOwnSigner() public {
+        vm.prank(alice);
+        executor.setSigner(ALICE, alice);
+        _open(alice, _ids(ALICE), 1_000e18, 0, 0);
+        vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
+        _close(operator, ALICE, 1_500e18, 0);
     }
 
     function test_theSignerReachesOnlyTheInstancesThatChoseIt() public {
