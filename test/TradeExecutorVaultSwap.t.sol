@@ -312,13 +312,17 @@ contract TradeExecutorVaultSwapTest is Test {
         _swap(signer, _params(pool, nvda, 1_000e18), _route(nvda, usdg, 1_000e18, 990e18));
     }
 
-    function test_theSignerAlwaysPaysTheFullFee() public {
+    function test_theSignerKeepsTheFeeAndTheOperatorIsOut() public {
         vm.prank(alice);
         executor.setSigner(ALICE, signer);
         TradeExecutor.VaultSwap memory p = _params(pool, nvda, 1_000e18);
-        p.feeBps = 0;
+        p.feeBps = 1;
         _swap(signer, p, _route(nvda, usdg, 1_000e18, 990e18));
-        assertEq(executor.claimable(treasury, address(usdg)), (990e18 * uint256(FEE)) / 10_000);
+        assertEq(executor.claimable(signer, address(usdg)), (990e18 * uint256(50)) / 10_000);
+        assertEq(executor.claimable(treasury, address(usdg)), 0);
+
+        vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
+        _swap(operator, p, _route(nvda, usdg, 1_000e18, 990e18));
     }
 
     function test_partnerVenueAndExemptInstancePayNoFee() public {
