@@ -90,7 +90,6 @@ contract BotInstanceNFTTest is Test {
     uint256 constant CAP = 200;
 
     event Minted(uint256 indexed tokenId, address indexed owner, address token, uint256 price);
-    event ToppedUp(uint256 indexed tokenId, address indexed payer, address token, uint256 amount);
 
     function setUp() public {
         nft = new BotInstanceNFT(owner, treasury, CAP, PRICE);
@@ -221,7 +220,7 @@ contract BotInstanceNFTTest is Test {
         assertEq(usd.balanceOf(treasury), 200e18);
     }
 
-    function test_unacceptedTokenIsRefusedForMintAndTopUp() public {
+    function test_unacceptedTokenIsRefused() public {
         usd.mint(alice, 1000e18);
         vm.startPrank(alice);
         usd.approve(address(nft), type(uint256).max);
@@ -230,79 +229,42 @@ contract BotInstanceNFTTest is Test {
         vm.expectRevert(abi.encodeWithSelector(BotInstanceNFT.TokenNotAccepted.selector, address(usd)));
         nft.mintWithToken(address(usd));
 
-        vm.expectRevert(abi.encodeWithSelector(BotInstanceNFT.TokenNotAccepted.selector, address(usd)));
-        nft.topUpWithToken(1, address(usd), 10e18);
-
         // ETH does not come in through the token path.
         vm.expectRevert(abi.encodeWithSelector(BotInstanceNFT.TokenNotAccepted.selector, ETH));
         nft.mintWithToken(ETH);
         vm.stopPrank();
     }
 
-    function test_feeOnTransferTokenCreditsWhatActuallyArrived() public {
+    function test_feeOnTransferTokenBooksWhatActuallyArrived() public {
         FeeToken fee = new FeeToken();
         vm.prank(owner);
-        nft.setPaymentToken(address(fee), true, 0);
+        nft.setPaymentToken(address(fee), true, 100e18);
         fee.mint(alice, 100e18);
 
         vm.startPrank(alice);
-        nft.mint{value: PRICE}();
         fee.approve(address(nft), 100e18);
-
-        // Asks for 100, 99 arrive: that is what the event and the balance
-        // record.
-        vm.expectEmit();
-        emit ToppedUp(1, alice, address(fee), 99e18);
-        nft.topUpWithToken(1, address(fee), 100e18);
+        nft.mintWithToken(address(fee));
         vm.stopPrank();
 
+        // Asks for 100, 99 arrive: that is what the balance records.
         assertEq(nft.claimable(treasury, address(fee)), 99e18);
         assertEq(fee.balanceOf(address(nft)), 99e18);
     }
 
-    // ===== top-up =====
-
-    function test_topUpEmitsWhatTheBackendCreditsAndAnyoneCanPay() public {
-        vm.prank(alice);
-        nft.mint{value: PRICE}();
-
-        vm.expectEmit();
-        emit ToppedUp(1, bob, ETH, 0.01 ether);
-        vm.prank(bob);
-        nft.topUp{value: 0.01 ether}(1);
-
-        assertEq(nft.claimable(treasury, ETH), PRICE + 0.01 ether);
-    }
-
-    function test_topUpRejectsZeroAndUnknownInstance() public {
-        vm.prank(alice);
-        nft.mint{value: PRICE}();
-
-        vm.expectRevert(BotInstanceNFT.ZeroAmount.selector);
-        vm.prank(alice);
-        nft.topUp(1);
-
-        vm.expectRevert(abi.encodeWithSelector(BotInstanceNFT.UnknownInstance.selector, 2));
-        vm.prank(alice);
-        nft.topUp{value: 1 ether}(2);
-    }
-
-    function testFuzz_topUpIsBookedWithoutLosingOrCreatingWei(uint96 amount, uint96 floatTarget) public {
-        amount = uint96(bound(amount, 1, 50 ether));
+    function testFuzz_mintIsBookedWithoutLosingOrCreatingWei(uint96 price, uint96 floatTarget) public {
+        price = uint96(bound(price, 1, 50 ether));
 
         vm.startPrank(owner);
-        nft.setPaymentToken(ETH, true, 0);
+        nft.setPaymentToken(ETH, true, price);
         nft.setOperator(operator, floatTarget);
         vm.stopPrank();
 
-        vm.startPrank(alice);
-        nft.mint();
-        nft.topUp{value: amount}(1);
-        vm.stopPrank();
+        vm.prank(alice);
+        nft.mint{value: price}();
 
         uint256 toTreasury = nft.claimable(treasury, ETH);
 
-        assertEq(toTreasury + operator.balance, amount);
+        assertEq(toTreasury + operator.balance, price);
         assertLe(operator.balance, floatTarget);
         // The contract holds exactly what can still be withdrawn.
         assertEq(address(nft).balance, toTreasury);
@@ -328,7 +290,7 @@ contract BotInstanceNFTTest is Test {
 
         // Float full: nothing else goes to the operator.
         vm.prank(alice);
-        nft.topUp{value: 1 ether}(1);
+        nft.mint{value: PRICE}();
         assertEq(operator.balance, 0.1 ether);
     }
 
@@ -400,7 +362,7 @@ contract BotInstanceNFTTest is Test {
 
     // ===== transfer lock =====
 
-    function test_lockedInstanceCannotBeTransferredButCanStillBeToppedUp() public {
+    function test_lockedInstanceCannotBeTransferred() public {
         MockGuard guard = new MockGuard();
         vm.prank(owner);
         nft.setTransferGuard(guard);
@@ -413,9 +375,6 @@ contract BotInstanceNFTTest is Test {
         vm.expectRevert(abi.encodeWithSelector(BotInstanceNFT.InstanceLocked.selector, 1));
         vm.prank(alice);
         nft.transferFrom(alice, bob, 1);
-
-        vm.prank(bob);
-        nft.topUp{value: 0.01 ether}(1);
 
         guard.setLocked(1, false);
         vm.prank(alice);
