@@ -66,7 +66,7 @@ contract TradeExecutorVaultSwapTest is Test {
         vm.stopPrank();
 
         vm.startPrank(alice);
-        nft.mint(address(0));
+        nft.mint();
         executor.setLimits(ALICE, 10_000e18, false, false);
         executor.setMarketAllowed(ALICE, address(pool), true);
         vm.stopPrank();
