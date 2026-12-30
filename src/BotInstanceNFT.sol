@@ -22,8 +22,7 @@ interface ITransferGuard {
 }
 
 /// Each NFT is one bot instance. This contract sells the instances (mint, in
-/// rounds) and receives the credit top-ups. It keeps no credit balance: it only
-/// forwards the payment and emits the event the backend accounts for.
+/// rounds).
 ///
 /// All revenue accrues here until the treasury withdraws it, so no payment
 /// depends on a third party accepting a transfer.
@@ -71,8 +70,8 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
 
     /// Receives the revenue.
     address public treasury;
-    /// Wallet that executes the trades. It receives ETH from mints and top-ups
-    /// until its balance reaches `gasFloatTarget`.
+    /// Wallet that executes the trades. It receives ETH from mints until
+    /// its balance reaches `gasFloatTarget`.
     address public operator;
     uint256 public gasFloatTarget;
 
@@ -89,7 +88,6 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
     address public minter;
 
     event Minted(uint256 indexed tokenId, address indexed owner, address token, uint256 price);
-    event ToppedUp(uint256 indexed tokenId, address indexed payer, address token, uint256 amount);
     event Withdrawn(address indexed account, address indexed token, uint256 amount);
     event GasFloatRefilled(address indexed operator, uint256 amount);
     event PaymentTokenSet(address indexed token, bool accepted, uint256 mintPrice);
@@ -105,7 +103,6 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
     error SoldOut();
     error TokenNotAccepted(address token);
     error WrongPayment(uint256 expected, uint256 sent);
-    error ZeroAmount();
     error ZeroAddress();
     error UnknownInstance(uint256 tokenId);
     error MaxSupplyCannotDecrease(uint256 current, uint256 requested);
@@ -189,30 +186,6 @@ contract BotInstanceNFT is ERC721, Ownable2Step, ReentrancyGuard {
         if (_ownerOf(tokenId) != address(0)) revert TokenIdTaken(tokenId);
         _mint(to, tokenId);
         emit Minted(tokenId, to, ETH, 0);
-    }
-
-    // ===== credit top-ups =====
-
-    /// Tops up the credits of an instance in ETH. Any wallet can top up any
-    /// instance.
-    function topUp(uint256 tokenId) external payable nonReentrant {
-        if (msg.value == 0) revert ZeroAmount();
-        if (_ownerOf(tokenId) == address(0)) revert UnknownInstance(tokenId);
-
-        emit ToppedUp(tokenId, msg.sender, ETH, msg.value);
-        _collect(ETH, msg.value);
-    }
-
-    /// Tops up in an accepted token. The event records the amount actually
-    /// received, which is what the backend credits.
-    function topUpWithToken(uint256 tokenId, address token, uint256 amount) external nonReentrant {
-        if (token == ETH || !paymentTokens[token].accepted) revert TokenNotAccepted(token);
-        if (amount == 0) revert ZeroAmount();
-        if (_ownerOf(tokenId) == address(0)) revert UnknownInstance(tokenId);
-
-        uint256 received = _pull(token, amount);
-        emit ToppedUp(tokenId, msg.sender, token, received);
-        _collect(token, received);
     }
 
     // ===== revenue and withdrawal =====
