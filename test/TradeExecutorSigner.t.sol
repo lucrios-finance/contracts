@@ -111,6 +111,16 @@ contract TradeExecutorSignerTest is Test {
         );
     }
 
+    /// Lê a posição antes do `expectRevert`, que vale para a chamada seguinte.
+    function _operatorCannotClose(uint256 tokenId) internal {
+        (uint256 base,) = executor.positions(tokenId, key);
+        assertGt(base, 0);
+        TradeExecutor.Route memory route = _route(nvda, usdg, base, 1_500e18);
+        vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, tokenId));
+        vm.prank(operator);
+        executor.closeViaAggregator(_ids(tokenId), _pair(), 0, 0, block.timestamp, DECISION, route);
+    }
+
     function _delegate() internal {
         vm.prank(alice);
         executor.setSigner(ALICE, signer);
@@ -224,8 +234,7 @@ contract TradeExecutorSignerTest is Test {
         _open(operator, _ids(ALICE), 1_000e18, 0, 0);
         _delegate();
 
-        vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
-        _close(operator, ALICE, 1_500e18, 0);
+        _operatorCannotClose(ALICE);
         vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
         _open(operator, _ids(ALICE), 1_000e18, 0, 0);
         // Num lote, basta uma instância com assinante.
@@ -254,8 +263,7 @@ contract TradeExecutorSignerTest is Test {
         vm.prank(alice);
         executor.setSigner(ALICE, alice);
         _open(alice, _ids(ALICE), 1_000e18, 0, 0);
-        vm.expectRevert(abi.encodeWithSelector(TradeExecutor.NotSigner.selector, ALICE));
-        _close(operator, ALICE, 1_500e18, 0);
+        _operatorCannotClose(ALICE);
     }
 
     function test_theSignerReachesOnlyTheInstancesThatChoseIt() public {
