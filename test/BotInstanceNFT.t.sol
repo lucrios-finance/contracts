@@ -431,7 +431,7 @@ contract BotInstanceNFTTest is Test {
         nft.setMinter(minter);
 
         vm.expectEmit();
-        emit Minted(900_000, alice, address(0), ETH, 0);
+        emit Minted(900_000, alice, ETH, 0);
         vm.prank(minter);
         nft.mintTo(alice, 900_000);
         assertEq(nft.ownerOf(900_000), alice);
@@ -516,7 +516,7 @@ contract BotInstanceNFTTest is Test {
         assertApproxEqRel(price, uint256(1 ether) / 30, 0.01e18);
 
         vm.expectEmit();
-        emit Minted(1, alice, address(0), ETH, price);
+        emit Minted(1, alice, ETH, price);
         uint256 before = alice.balance;
         vm.prank(alice);
         nft.mint{value: price + 0.01 ether}();
